@@ -581,6 +581,37 @@ Java_com_t8rin_crop_advanced_task_BitmapCropTask_calculateSourceRegion(
     return result;
 }
 
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_t8rin_crop_advanced_task_BitmapCropTask_calculateBitmapCropMatrix(
+        JNIEnv *env, jclass,
+        jint sourceWidth, jint sourceHeight,
+        jint regionLeft, jint regionTop, jint left, jint top,
+        jfloat angle, jfloat resizeScale,
+        jint sourceRotationDegrees, jboolean flipHorizontally,
+        jint exifDegrees, jint exifTranslation) {
+    const CropGeometry geometry(
+            sourceWidth, sourceHeight, angle, resizeScale,
+            sourceRotationDegrees, flipHorizontally, exifDegrees, exifTranslation);
+    const AffineTransform transform = geometry.affineFor(left, top);
+    // Convert destination pixel centers to the region's Canvas coordinates.
+    const jfloat matrix[] = {
+            static_cast<jfloat>(transform.stepX.x),
+            static_cast<jfloat>(transform.stepY.x),
+            static_cast<jfloat>(transform.origin.x - regionLeft +
+                    0.5 * (1.0 - transform.stepX.x - transform.stepY.x)),
+            static_cast<jfloat>(transform.stepX.y),
+            static_cast<jfloat>(transform.stepY.y),
+            static_cast<jfloat>(transform.origin.y - regionTop +
+                    0.5 * (1.0 - transform.stepX.y - transform.stepY.y)),
+            0.0f, 0.0f, 1.0f
+    };
+    jfloatArray result = env->NewFloatArray(9);
+    if (result != nullptr) {
+        env->SetFloatArrayRegion(result, 0, 9, matrix);
+    }
+    return result;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_t8rin_crop_advanced_task_BitmapCropTask_cropBitmapRegionNative(
         JNIEnv *env, jclass,

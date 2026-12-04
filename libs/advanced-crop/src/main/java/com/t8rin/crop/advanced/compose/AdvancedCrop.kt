@@ -43,6 +43,7 @@ import coil3.toBitmap
 import com.t8rin.crop.advanced.callback.BitmapCropCallback
 import com.t8rin.crop.advanced.model.ExifInfo
 import com.t8rin.crop.advanced.task.BitmapCropTask
+import com.t8rin.crop.advanced.task.ColorPreservingCrop
 import com.t8rin.crop.advanced.util.BitmapLoadUtils
 import com.t8rin.crop.advanced.util.ImageHeaderParser
 import com.t8rin.crop.advanced.view.AdvancedCropView
@@ -127,6 +128,7 @@ internal class CropController {
             previewBitmap = previewBitmap,
             source = DeferredCropSource(
                 imageModel = imageModel,
+                previewBitmap = previewBitmap,
                 context = appContext,
                 cropDir = cropDir,
                 targetFile = sourceFile
@@ -196,6 +198,7 @@ internal data class PreparedCropSource(
 
 internal class DeferredCropSource(
     private val imageModel: Any,
+    private val previewBitmap: Bitmap,
     private val context: Context,
     private val cropDir: File,
     private val targetFile: File
@@ -237,7 +240,8 @@ internal class DeferredCropSource(
             imageModel.prepareCropSource(
                 context = context,
                 cropDir = cropDir,
-                targetFile = targetFile
+                targetFile = targetFile,
+                previewBitmap = previewBitmap
             )
         } catch (e: CancellationException) {
             throw e
@@ -322,7 +326,8 @@ private fun Bitmap.scaledDownTo(maxSize: Int): Bitmap {
 private suspend fun Any.prepareCropSource(
     context: Context,
     cropDir: File,
-    targetFile: File
+    targetFile: File,
+    previewBitmap: Bitmap
 ): PreparedCropSource? = withContext(Dispatchers.IO) {
     val partFile = File(cropDir, "${targetFile.name}.part")
     partFile.delete()
@@ -334,9 +339,9 @@ private suspend fun Any.prepareCropSource(
             identityExifInfo()
         }
 
-        is Uri -> toCropSource(context, cropDir, partFile) ?: return@withContext null
-        is File -> toUri().toCropSource(context, cropDir, partFile) ?: return@withContext null
-        is String -> toUri().toCropSource(context, cropDir, partFile) ?: return@withContext null
+        is Uri -> toCropSource(context, cropDir, partFile, previewBitmap) ?: return@withContext null
+        is File -> toUri().toCropSource(context, cropDir, partFile, previewBitmap) ?: return@withContext null
+        is String -> toUri().toCropSource(context, cropDir, partFile, previewBitmap) ?: return@withContext null
         else -> return@withContext null
     }
 
@@ -353,12 +358,13 @@ private suspend fun Any.prepareCropSource(
 private suspend fun Uri.toCropSource(
     context: Context,
     cropDir: File,
-    sourceFile: File
+    sourceFile: File,
+    previewBitmap: Bitmap
 ): ExifInfo? {
     val originalFile = copyOriginalTo(context, cropDir)
 
     return try {
-        if (originalFile?.hasDecodableBounds() == true) {
+        if (originalFile?.hasDecodableBounds(previewBitmap) == true) {
             if (!originalFile.renameTo(sourceFile)) {
                 originalFile.copyTo(sourceFile, overwrite = true)
             }
@@ -397,7 +403,7 @@ private suspend fun Uri.toCropSource(
 }
 
 @Suppress("DEPRECATION")
-private fun File.canDecodeRegion(): Boolean {
+private fun File.canDecodeRegion(previewBitmap: Bitmap?): Boolean {
     val decoder = runCatching {
         BitmapRegionDecoder.newInstance(absolutePath, false)
     }.getOrNull() ?: return false
@@ -414,12 +420,15 @@ private fun File.canDecodeRegion(): Boolean {
         decoder.decodeRegion(
             Rect(0, 0, testWidth, testHeight),
             BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = ColorPreservingCrop.preferredConfig(previewBitmap)
                 inScaled = false
             }
         )?.let { bitmap ->
-            bitmap.recycle()
-            true
+            try {
+                previewBitmap == null || ColorPreservingCrop.preservesColorInfo(bitmap, previewBitmap)
+            } finally {
+                bitmap.recycle()
+            }
         } ?: false
     } catch (_: Throwable) {
         false
@@ -471,12 +480,12 @@ private fun Bitmap.writePngTo(file: File): Boolean {
     }
 }
 
-private fun File.hasDecodableBounds(): Boolean {
+private fun File.hasDecodableBounds(previewBitmap: Bitmap? = null): Boolean {
     val options = BitmapFactory.Options().apply {
         inJustDecodeBounds = true
     }
     BitmapFactory.decodeFile(absolutePath, options)
-    return options.outWidth > 0 && options.outHeight > 0 && canDecodeRegion()
+    return options.outWidth > 0 && options.outHeight > 0 && canDecodeRegion(previewBitmap)
 }
 
 private fun Context.extensionFor(uri: Uri): String {

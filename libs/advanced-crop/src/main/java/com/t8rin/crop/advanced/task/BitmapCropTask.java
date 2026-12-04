@@ -123,6 +123,14 @@ public class BitmapCropTask {
                           int exifDegrees, int exifTranslation);
 
     @SuppressWarnings("JniMissingFunction")
+    native private static float[]
+    calculateBitmapCropMatrix(int sourceWidth, int sourceHeight,
+                              int regionLeft, int regionTop, int left, int top,
+                              float angle, float resizeScale,
+                              int sourceRotationDegrees, boolean flipHorizontally,
+                              int exifDegrees, int exifTranslation);
+
+    @SuppressWarnings("JniMissingFunction")
     native private static boolean
     cropBitmapRegionNative(Bitmap bitmap, String outputPath,
                            int sourceWidth, int sourceHeight,
@@ -149,9 +157,9 @@ public class BitmapCropTask {
                         AtomicBoolean cancellationSignal) throws IOException, OutOfMemoryError;
 
     @NonNull
-    private static BitmapFactory.Options bitmapOptions() {
+    private BitmapFactory.Options bitmapOptions() {
         BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        options.inPreferredConfig = ColorPreservingCrop.preferredConfig(mViewBitmap);
         options.inScaled = false;
         return options;
     }
@@ -213,7 +221,8 @@ public class BitmapCropTask {
 
     @NonNull
     private static Bitmap ensureArgb8888(@NonNull Bitmap bitmap) {
-        if (bitmap.getConfig() == Bitmap.Config.ARGB_8888) return bitmap;
+        if (bitmap.getConfig() == Bitmap.Config.ARGB_8888 ||
+                ColorPreservingCrop.needsColorPreservingRender(bitmap)) return bitmap;
 
         try {
             Bitmap converted = bitmap.copy(Bitmap.Config.ARGB_8888, false);
@@ -369,9 +378,11 @@ public class BitmapCropTask {
                 if (region != null && region.length == 4) {
                     regionRect = new Rect(region[0], region[1], region[2], region[3]);
                     bitmap = decoder.decodeRegion(regionRect, bitmapOptions());
-                    if (bitmap != null) {
-                        bitmap = ensureArgb8888(bitmap);
+                    if (bitmap != null && !ColorPreservingCrop.preservesColorInfo(bitmap, mViewBitmap)) {
+                        bitmap.recycle();
+                        bitmap = null;
                     }
+                    if (bitmap != null) bitmap = ensureArgb8888(bitmap);
                 }
             }
         } catch (Exception exception) {
@@ -390,15 +401,8 @@ public class BitmapCropTask {
         if (bitmap != null && regionRect != null) {
             try {
                 ensureNotCancelled();
-                return cropBitmapRegionNative(
-                        bitmap, mImageOutputPath,
-                        sourceWidth, sourceHeight, regionRect.left, regionRect.top,
-                        cropOffsetX, cropOffsetY,
-                        mCroppedImageWidth, mCroppedImageHeight,
-                        mFineAngle, resizeScale,
-                        mSourceRotationDegrees, mFlipHorizontally,
-                        mExifInfo.getExifDegrees(), mExifInfo.getExifTranslation(),
-                        mCancelled);
+                return writeBitmapRegion(
+                        bitmap, sourceWidth, sourceHeight, regionRect.left, regionRect.top, resizeScale);
             } finally {
                 if (!bitmap.isRecycled()) bitmap.recycle();
             }
@@ -415,18 +419,30 @@ public class BitmapCropTask {
         }
         try {
             ensureNotCancelled();
-            return cropBitmapRegionNative(
-                    bitmap, mImageOutputPath,
-                    bitmap.getWidth(), bitmap.getHeight(), 0, 0,
-                    cropOffsetX, cropOffsetY,
-                    mCroppedImageWidth, mCroppedImageHeight,
-                    mFineAngle, resizeScale,
-                    mSourceRotationDegrees, mFlipHorizontally,
-                    mExifInfo.getExifDegrees(), mExifInfo.getExifTranslation(),
-                    mCancelled);
+            return writeBitmapRegion(bitmap, bitmap.getWidth(), bitmap.getHeight(), 0, 0, resizeScale);
         } finally {
             if (!bitmap.isRecycled()) bitmap.recycle();
         }
+    }
+
+    private boolean writeBitmapRegion(
+            Bitmap bitmap, int sourceWidth, int sourceHeight, int regionLeft, int regionTop,
+            float resizeScale) throws IOException {
+        if (ColorPreservingCrop.needsColorPreservingRender(bitmap)) {
+            float[] transform = calculateBitmapCropMatrix(
+                    sourceWidth, sourceHeight, regionLeft, regionTop, cropOffsetX, cropOffsetY,
+                    mFineAngle, resizeScale, mSourceRotationDegrees, mFlipHorizontally,
+                    mExifInfo.getExifDegrees(), mExifInfo.getExifTranslation());
+            ensureNotCancelled();
+            return ColorPreservingCrop.write(
+                    bitmap, transform, mCroppedImageWidth, mCroppedImageHeight, mImageOutputPath,
+                    mCancelled);
+        }
+        return cropBitmapRegionNative(
+                bitmap, mImageOutputPath, sourceWidth, sourceHeight, regionLeft, regionTop,
+                cropOffsetX, cropOffsetY, mCroppedImageWidth, mCroppedImageHeight,
+                mFineAngle, resizeScale, mSourceRotationDegrees, mFlipHorizontally,
+                mExifInfo.getExifDegrees(), mExifInfo.getExifTranslation(), mCancelled);
     }
 
     private void ensureNotCancelled() {
