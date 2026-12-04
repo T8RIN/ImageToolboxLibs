@@ -54,7 +54,7 @@ class TiffDecoder private constructor(
             inPreferredConfig = TiffBitmapFactory.ImageConfig.ARGB_8888
         }
         var bitmap = runInterruptible {
-            runCatching { TiffBitmapFactory.decodeFile(file, nativeOptions) }.getOrNull()
+            TiffCoder.decodeWithOptions(file, nativeOptions)
         } ?: return null
         currentCoroutineContext().ensureActive()
         if (bitmap.width != targetWidth || bitmap.height != targetHeight) {
@@ -84,7 +84,7 @@ class TiffDecoder private constructor(
             inThrowException = false
             inAvailableMemory = TiffCoder.MAX_DECODE_BYTES
         }
-        runCatching { TiffBitmapFactory.decodeFile(file, nativeOptions) }
+        TiffCoder.decodeWithOptions(file, nativeOptions)
         val width = nativeOptions.outWidth
         val height = nativeOptions.outHeight
         val pixels = width.toLong() * height

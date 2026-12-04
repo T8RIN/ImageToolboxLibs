@@ -1,11 +1,19 @@
 package com.t8rin.tiff_coder
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
+import android.os.Build
+import androidx.core.graphics.createBitmap
 import org.beyka.tiffbitmapfactory.TiffBitmapFactory
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.CRC32
+import java.util.zip.DeflaterOutputStream
 
 object TiffCoder {
 
@@ -80,8 +88,123 @@ object TiffCoder {
             inThrowException = false
             inAvailableMemory = MAX_DECODE_BYTES
         }
-        return runCatching { TiffBitmapFactory.decodeFile(file, options) }.getOrNull()
+        return decodeWithOptions(file, options)
     }
+
+    internal fun decodeWithOptions(file: File, options: TiffBitmapFactory.Options): Bitmap? =
+        runCatching { decodeLocalFile(file, options) }.getOrNull()?.apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                readIccProfile(file, options.inDirectoryNumber)
+                    ?.let(::readColorSpace)
+                    ?.let(::setColorSpace)
+            }
+        }
+
+    // Only app-owned files are passed here. The native FD overload closes the descriptor.
+    @Suppress("DEPRECATION")
+    private fun decodeLocalFile(file: File, options: TiffBitmapFactory.Options): Bitmap? =
+        TiffBitmapFactory.decodeFile(file, options)
+
+    @JvmStatic
+    fun writeIccProfile(file: File, profile: ByteArray) {
+        require(profile.size in 128..MAX_PROFILE_BYTES)
+        RandomAccessFile(file, "rw").use { output ->
+            val order = checkNotNull(readByteOrder(output))
+            check(output.readUnsignedShort(order) == CLASSIC_MAGIC)
+            val directory = readDirectory(output, output.readUnsignedInt(order), order)
+            val profileOffset = alignOffset(output.length())
+            val directoryOffset = alignOffset(profileOffset + profile.size)
+            check(directoryOffset <= 0xffff_ffffL)
+            val entry = ByteBuffer.allocate(12).order(order).apply {
+                putShort(ICC_TAG.toShort())
+                putShort(7)
+                putInt(profile.size)
+                putInt(profileOffset.toInt())
+            }.array()
+            val entries = (directory.entries.filter { tag(it, order) != ICC_TAG } + listOf(entry))
+                .sortedBy { tag(it, order) }
+
+            output.seek(profileOffset)
+            output.write(profile)
+            output.seek(directoryOffset)
+            output.write(ByteBuffer.allocate(2).order(order).putShort(entries.size.toShort()).array())
+            entries.forEach(output::write)
+            output.write(ByteBuffer.allocate(4).order(order).putInt(directory.next.toInt()).array())
+            output.seek(4)
+            output.write(ByteBuffer.allocate(4).order(order).putInt(directoryOffset.toInt()).array())
+        }
+    }
+
+    private fun readIccProfile(file: File, page: Int): ByteArray? = runCatching {
+        RandomAccessFile(file, "r").use { input ->
+            val order = readByteOrder(input) ?: return@use null
+            if (input.readUnsignedShort(order) != CLASSIC_MAGIC) return@use null
+            var offset = input.readUnsignedInt(order)
+            repeat(page.coerceAtMost(MAX_DIRECTORIES)) {
+                if (offset == 0L) return@use null
+                offset = readDirectory(input, offset, order).next
+            }
+            if (offset == 0L) return@use null
+            val entry = readDirectory(input, offset, order).entries.firstOrNull {
+                tag(it, order) == ICC_TAG
+            } ?: return@use null
+            val buffer = ByteBuffer.wrap(entry).order(order)
+            val size = buffer.getInt(4)
+            val profileOffset = buffer.getInt(8).toLong() and 0xffff_ffffL
+            check(size in 128..MAX_PROFILE_BYTES && profileOffset <= input.length() - size)
+            input.seek(profileOffset)
+            ByteArray(size).also(input::readFully)
+        }
+    }.getOrNull()
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun readColorSpace(iccProfile: ByteArray): ColorSpace? = runCatching {
+        val bitmap = createBitmap(1, 1)
+        val plain = try {
+            ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                .toByteArray()
+        } finally {
+            bitmap.recycle()
+        }
+        val payload = ByteArrayOutputStream().apply {
+            write(byteArrayOf(73, 67, 67, 0, 0))
+            DeflaterOutputStream(this).use { it.write(iccProfile) }
+        }.toByteArray()
+        val type = "iCCP".encodeToByteArray()
+        val crc = CRC32().apply { update(type); update(payload) }
+        val png = ByteArrayOutputStream().also { bytes ->
+            DataOutputStream(bytes).use { stream ->
+                stream.write(plain, 0, 33)
+                stream.writeInt(payload.size)
+                stream.write(type)
+                stream.write(payload)
+                stream.writeInt(crc.value.toInt())
+                stream.write(plain, 33, plain.size - 33)
+            }
+        }.toByteArray()
+        val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(png, 0, png.size, info)
+        info.outColorSpace
+    }.getOrNull()
+
+    private fun readDirectory(input: RandomAccessFile, offset: Long, order: ByteOrder): Directory {
+        check(offset in CLASSIC_HEADER_SIZE.toLong()..input.length() - 6)
+        input.seek(offset)
+        val count = input.readUnsignedShort(order)
+        check(count.toLong() * 12 <= input.length() - offset - 6)
+        val entries = List(count) { ByteArray(12).also(input::readFully) }
+        return Directory(entries, input.readUnsignedInt(order))
+    }
+
+    private fun alignOffset(offset: Long): Long = (offset + 1) and -2
+
+    private fun tag(entry: ByteArray, order: ByteOrder): Int =
+        ByteBuffer.wrap(entry).order(order).short.toInt() and 0xffff
+
+    private data class Directory(val entries: List<ByteArray>, val next: Long)
+
+    private const val ICC_TAG = 34675
+    private const val MAX_PROFILE_BYTES = 1_048_576
 
     const val MAX_DECODE_BYTES = 256L * 1024 * 1024
 

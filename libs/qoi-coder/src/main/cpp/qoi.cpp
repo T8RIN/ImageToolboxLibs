@@ -64,8 +64,24 @@ void *qoi_encode(const void *data, const qoi_desc *desc, int *out_len) {
     return qoi_encode_interruptible(data, desc, out_len, nullptr, nullptr);
 }
 
+static void *qoi_encode_impl(const void *data, const qoi_desc *desc, int *out_len,
+                             bool (*interrupted)(void *), void *context,
+                             const unsigned char *(*read_row)(void *, unsigned));
+
 void *qoi_encode_interruptible(const void *data, const qoi_desc *desc, int *out_len,
                                bool (*interrupted)(void *), void *context) {
+    return qoi_encode_impl(data, desc, out_len, interrupted, context, nullptr);
+}
+
+void *qoi_encode_rows(const qoi_desc *desc, int *out_len,
+                      const unsigned char *(*read_row)(void *, unsigned), void *context,
+                      bool (*interrupted)(void *)) {
+    return qoi_encode_impl(nullptr, desc, out_len, interrupted, context, read_row);
+}
+
+static void *qoi_encode_impl(const void *data, const qoi_desc *desc, int *out_len,
+                             bool (*interrupted)(void *), void *context,
+                             const unsigned char *(*read_row)(void *, unsigned)) {
     int i, max_size, p, run;
     int px_len, px_end, px_pos, channels;
     unsigned char *bytes;
@@ -74,7 +90,7 @@ void *qoi_encode_interruptible(const void *data, const qoi_desc *desc, int *out_
     qoi_rgba_t px, px_prev;
 
     if (
-            data == NULL || out_len == NULL || desc == NULL ||
+            (data == NULL && !read_row) || out_len == NULL || desc == NULL ||
             desc->width == 0 || desc->height == 0 ||
             desc->channels < 3 || desc->channels > 4 ||
             desc->colorspace > 1 ||
@@ -115,18 +131,29 @@ void *qoi_encode_interruptible(const void *data, const qoi_desc *desc, int *out_
     px_end = px_len - desc->channels;
     channels = desc->channels;
 
+    const int row_size = desc->width * channels;
+    int offset = 0;
     for (px_pos = 0; px_pos < px_len; px_pos += channels) {
+        if (read_row && offset == 0) {
+            pixels = read_row(context, px_pos / row_size);
+            if (!pixels) {
+                QOI_FREE(bytes);
+                return NULL;
+            }
+        }
         if ((px_pos & 4095) == 0 && interrupted && interrupted(context)) {
             QOI_FREE(bytes);
             return NULL;
         }
-        px.rgba.r = pixels[px_pos + 0];
-        px.rgba.g = pixels[px_pos + 1];
-        px.rgba.b = pixels[px_pos + 2];
+        px.rgba.r = pixels[offset];
+        px.rgba.g = pixels[offset + 1];
+        px.rgba.b = pixels[offset + 2];
 
         if (channels == 4) {
-            px.rgba.a = pixels[px_pos + 3];
+            px.rgba.a = pixels[offset + 3];
         }
+        offset += channels;
+        if (read_row && offset == row_size) offset = 0;
 
         if (px.v == px_prev.v) {
             run++;

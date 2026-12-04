@@ -1,3 +1,4 @@
+#include <vector>
 // based on openjpeg-2.1.1/jni/openjpeg/src/bin/jp2/opj_decompress.c and opj_compress.c
 
 #include "opj_config.h"
@@ -858,7 +859,7 @@ int setEncoderParameters(opj_cparameters_t *parameters, JNIEnv *env, jint fileFo
 }
 
 //convert raw bitmap pixels to opj_image_t structure
-opj_image_t *getImage(int *pixels, jboolean hasAlpha, jint width, jint height,
+opj_image_t *getImage(JNIEnv *env, jobject bitmap, jboolean hasAlpha, jint width, jint height,
                       opj_cparameters_t *parameters, const EncodingInterruption &interruption) {
     opj_image_t *image = NULL;
     int i;
@@ -901,18 +902,39 @@ opj_image_t *getImage(int *pixels, jboolean hasAlpha, jint width, jint height,
 
     //LOGD("4");
 
-    //copy bytes from java to the image structure
-    for (i = 0; i < width * height; i++) {
-        if ((i & 4095) == 0 && interruption.requested()) {
+    jclass bitmapClass = env->GetObjectClass(bitmap);
+    jmethodID getPixels = env->GetMethodID(bitmapClass, "getPixels", "([IIIIIII)V");
+    jintArray scanline = env->NewIntArray(width);
+    if (!getPixels || !scanline) {
+        opj_image_destroy(image);
+        return nullptr;
+    }
+    std::vector<jint> pixels(width);
+    for (int y = 0; y < height; ++y) {
+        if (interruption.requested()) {
             opj_image_destroy(image);
             return nullptr;
         }
-        image->comps[2].data[i] = (pixels[i] >> 16) & 0xFF;    /* R */
-        image->comps[1].data[i] = (pixels[i] >> 8) & 0xFF;    /* G */
-        image->comps[0].data[i] = (pixels[i]) & 0xFF;    /* B */
-        if (hasAlpha) image->comps[3].data[i] = (pixels[i] >> 24) & 0xFF; /* A */
+        // getPixels converts wide-gamut input to sRGB one scanline at a time.
+        env->CallVoidMethod(bitmap, getPixels, scanline, 0, width, 0, y, width, 1);
+        if (!env->ExceptionCheck()) {
+            env->GetIntArrayRegion(scanline, 0, width, pixels.data());
+        }
+        if (env->ExceptionCheck()) {
+            opj_image_destroy(image);
+            return nullptr;
+        }
+        for (int x = 0; x < width; ++x) {
+            const uint32_t pixel = pixels[x];
+            const unsigned alpha = hasAlpha ? pixel >> 24 : 255;
+            const size_t index = static_cast<size_t>(y) * width + x;
+            // Keep the existing decoder's premultiplied component layout.
+            image->comps[0].data[index] = ((((pixel >> 16) & 255) * alpha) + 127) / 255;
+            image->comps[1].data[index] = ((((pixel >> 8) & 255) * alpha) + 127) / 255;
+            image->comps[2].data[index] = (((pixel & 255) * alpha) + 127) / 255;
+            if (hasAlpha) image->comps[3].data[index] = alpha;
+        }
     }
-    //LOGD("5");
 
     return image;
 }
@@ -1056,17 +1078,7 @@ Java_com_gemalto_jp2_JP2Encoder_encodeJP2Bitmap(JNIEnv *env, jclass thiz, jobjec
         return nullptr;
     }
 
-    void *pixels;
-    if (AndroidBitmap_lockPixels(env, bmp, &pixels) < 0) {
-        return nullptr;
-    }
-
-    int width = (int) info.width;
-    int height = (int) info.height;
-    int stride = (int) info.stride;
-
-    image = getImage(reinterpret_cast<int *>(pixels), hasAlpha, width, height, &parameters, interruption);
-    AndroidBitmap_unlockPixels(env, bmp);
+    image = getImage(env, bmp, hasAlpha, info.width, info.height, &parameters, interruption);
     if (!image) {
         free(parameters.cp_comment);
         interruption.throwIfRequested();

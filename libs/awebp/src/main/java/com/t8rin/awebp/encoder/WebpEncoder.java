@@ -1,7 +1,11 @@
 package com.t8rin.awebp.encoder;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.Color;
+import android.graphics.ColorSpace;
+import android.os.Build;
 import android.util.Log;
 
 import androidx.annotation.WorkerThread;
@@ -195,6 +199,7 @@ class WebpEncoder {
         writer.reset(1000 * 1000 * 100);
         int vp8xPayloadSize = 10;
         int size = 4;
+        byte[] colorProfile = getSharedColorProfile();
 
         //header
         writer.putFourCC("RIFF");
@@ -204,10 +209,17 @@ class WebpEncoder {
         //VP8X
         writer.putFourCC("VP8X");
         writer.putUInt32(vp8xPayloadSize);
-        writer.putByte((byte) (0x10 | 0x2));
+        writer.putByte((byte) (0x10 | 0x2 | (colorProfile == null ? 0 : 0x20)));
         writer.putUInt24(0);
         writer.put1Based(width);
         writer.put1Based(height);
+        if (colorProfile != null) {
+            writer.putFourCC("ICCP");
+            writer.putUInt32(colorProfile.length);
+            System.arraycopy(colorProfile, 0, writer.toByteArray(), writer.position(), colorProfile.length);
+            writer.skip(colorProfile.length);
+            if ((colorProfile.length & 1) != 0) writer.putByte((byte) 0);
+        }
         //ANIM
         writer.putFourCC("ANIM");
         writer.putUInt32(6);
@@ -217,7 +229,7 @@ class WebpEncoder {
         //ANMF
         for (FrameInfo frameInfo : frameInfoList) {
             checkInterrupted();
-            encodeFrame(frameInfo);
+            encodeFrame(frameInfo, colorProfile != null);
         }
 
         checkInterrupted();
@@ -232,11 +244,55 @@ class WebpEncoder {
         return ret.array();
     }
 
-    private int encodeFrame(FrameInfo frameInfo) {
+    private byte[] getSharedColorProfile() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || frameInfoList.isEmpty()) return null;
+
+        ColorSpace space = frameInfoList.get(0).bitmap.getColorSpace();
+        if (space == null || space.isSrgb()) return null;
+        for (FrameInfo frame : frameInfoList) {
+            if (!space.equals(frame.bitmap.getColorSpace())) return null;
+        }
+
+        Bitmap sample = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888, false, space);
+        try {
+            outputStream.reset();
+            if (!sample.compress(Bitmap.CompressFormat.WEBP, quality, outputStream)) return null;
+            byte[] data = outputStream.toByteArray();
+            WebPReader reader = new WebPReader(new ByteBufferReader(ByteBuffer.wrap(data)));
+            for (BaseChunk chunk : WebPParser.parse(reader)) {
+                if (chunk instanceof ICCPChunk) {
+                    int offset = chunk.offset + 8;
+                    return java.util.Arrays.copyOfRange(data, offset, offset + chunk.payloadSize);
+                }
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot read animation color profile", e);
+        } finally {
+            sample.recycle();
+        }
+        return null;
+    }
+
+    private int encodeFrame(FrameInfo frameInfo, boolean preserveColorSpace) {
         outputStream.reset();
-        if (!frameInfo.bitmap.compress(Bitmap.CompressFormat.WEBP, quality, outputStream)) {
-            Log.e(TAG, "error in encode frame");
-            return 0;
+        Bitmap source = frameInfo.bitmap;
+        Bitmap frame = source;
+        if (!preserveColorSpace && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ColorSpace colorSpace = source.getColorSpace();
+            if (colorSpace != null && !colorSpace.isSrgb()) {
+                // Animation frame chunks share one color space. This writer uses sRGB.
+                frame = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+                new Canvas(frame).drawBitmap(source, null,
+                        new Rect(0, 0, source.getWidth(), source.getHeight()), null);
+            }
+        }
+        try {
+            if (!frame.compress(Bitmap.CompressFormat.WEBP, quality, outputStream)) {
+                Log.e(TAG, "error in encode frame");
+                return 0;
+            }
+        } finally {
+            if (frame != source) frame.recycle();
         }
 
         checkInterrupted();

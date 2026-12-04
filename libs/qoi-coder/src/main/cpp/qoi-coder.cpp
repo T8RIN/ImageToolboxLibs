@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <vector>
 #include <android/log.h>
 #include <android/bitmap.h>
 
@@ -59,27 +60,48 @@ Java_com_t8rin_qoi_1coder_QOIEncoder_encodeQOIBitmap(JNIEnv *env, jobject thiz, 
         return nullptr;
     }
 
-    void *pixels;
-    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) < 0) {
-        return nullptr;
-    }
-
-    uint32_t width = (int) info.width;
-    uint32_t height = (int) info.height;
-    int stride = (int) info.stride;
-    int encoded_qoi_size;
-    qoi_desc description = (qoi_desc) {
-            .width = width,
-            .height = height,
-            .channels = 4,
-            .colorspace = QOI_SRGB
+    struct Scanline {
+        JNIEnv *env;
+        jobject bitmap;
+        jmethodID getPixels;
+        jintArray scanline;
+        std::vector<jint> argb;
+        std::vector<unsigned char> rgba;
+        EncodingInterruption &interruption;
     };
-
-    void *bytes = qoi_encode_interruptible(pixels, &description, &encoded_qoi_size,
-            [](void *context) {
-                return static_cast<EncodingInterruption *>(context)->requested();
-            }, &interruption);
-    AndroidBitmap_unlockPixels(env, bitmap);
+    const auto width = static_cast<jint>(info.width);
+    jclass bitmapClass = env->GetObjectClass(bitmap);
+    jmethodID getPixels = env->GetMethodID(bitmapClass, "getPixels", "([IIIIIII)V");
+    jintArray scanline = env->NewIntArray(width);
+    if (!getPixels || !scanline) return nullptr;
+    Scanline context{env, bitmap, getPixels, scanline, std::vector<jint>(width),
+                     std::vector<unsigned char>(static_cast<size_t>(width) * 4), interruption};
+    int encoded_qoi_size;
+    const qoi_desc description{info.width, info.height, 4, QOI_SRGB};
+    void *bytes = qoi_encode_rows(
+            &description, &encoded_qoi_size,
+            [](void *input, unsigned y) -> const unsigned char * {
+                auto &row = *static_cast<Scanline *>(input);
+                if (row.interruption.requested()) return nullptr;
+                const auto width = static_cast<jint>(row.argb.size());
+                row.env->CallVoidMethod(row.bitmap, row.getPixels, row.scanline, 0, width, 0,
+                                         static_cast<jint>(y), width, 1);
+                if (row.env->ExceptionCheck()) return nullptr;
+                row.env->GetIntArrayRegion(row.scanline, 0, width, row.argb.data());
+                if (row.env->ExceptionCheck()) return nullptr;
+                size_t offset = 0;
+                for (uint32_t pixel : row.argb) {
+                    const uint32_t alpha = pixel >> 24;
+                    // Preserve the channel layout of files written by previous app versions.
+                    row.rgba[offset++] = ((((pixel >> 16) & 255) * alpha) + 127) / 255;
+                    row.rgba[offset++] = ((((pixel >> 8) & 255) * alpha) + 127) / 255;
+                    row.rgba[offset++] = (((pixel & 255) * alpha) + 127) / 255;
+                    row.rgba[offset++] = alpha;
+                }
+                return row.rgba.data();
+            },
+            &context,
+            [](void *input) { return static_cast<Scanline *>(input)->interruption.requested(); });
 
     if (interruption.throwIfRequested() || !bytes) {
         free(bytes);
