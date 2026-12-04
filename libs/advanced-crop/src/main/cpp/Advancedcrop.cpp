@@ -159,6 +159,11 @@ namespace {
             };
         }
 
+        bool hasTransform() const {
+            return angle != 0.0 || scale != 1.0 || sourceRotation != 0 || flip ||
+                    exifRotation != 0 || exifFlip;
+        }
+
     private:
         SizeI sourceSize{};
         SizeI orientedSize{};
@@ -203,10 +208,11 @@ namespace {
             maxY = std::max(maxY, corner.y);
         }
 
-        result[0] = std::max(0, static_cast<int>(std::floor(minX)) - 2);
-        result[1] = std::max(0, static_cast<int>(std::floor(minY)) - 2);
-        result[2] = std::min(sourceWidth, static_cast<int>(std::ceil(maxX)) + 3);
-        result[3] = std::min(sourceHeight, static_cast<int>(std::ceil(maxY)) + 3);
+        const int padding = geometry.hasTransform() ? 2 : 0;
+        result[0] = std::max(0, static_cast<int>(std::floor(minX)) - padding);
+        result[1] = std::max(0, static_cast<int>(std::floor(minY)) - padding);
+        result[2] = std::min(sourceWidth, static_cast<int>(std::ceil(maxX)) + padding + 1);
+        result[3] = std::min(sourceHeight, static_cast<int>(std::ceil(maxY)) + padding + 1);
         return result[2] > result[0] && result[3] > result[1];
     }
 
