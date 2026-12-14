@@ -19,7 +19,7 @@ desugaring = "2.1.5"
 material3 = "1.5.0"
 composeVersion = "1.13.1"
 
-coil = "3.6.3"
+coil = "3.7.0"
 tiffdecoder = "1.0.6"
 jxlCoder = "2.6.2"
 
