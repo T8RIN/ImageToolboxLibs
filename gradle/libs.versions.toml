@@ -2,12 +2,13 @@
 androidMinSdk = "24"
 androidTargetSdk = "37"
 androidCompileSdk = "37"
+androidCompileSdkMinor = "1"
 androidNdk = "28.1.13356709"
 androidCmake = "3.22.1"
 
 jvmTarget = "21"
 
-libVersion = "8.4.4"
+libVersion = "8.4.5"
 
 kotlin = "2.4.21"
 kotlinxCoroutines = "1.11.0"

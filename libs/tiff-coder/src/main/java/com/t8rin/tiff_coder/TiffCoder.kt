@@ -5,7 +5,10 @@ import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.os.Build
 import androidx.core.graphics.createBitmap
+import org.beyka.tiffbitmapfactory.CompressionScheme
+import org.beyka.tiffbitmapfactory.Orientation
 import org.beyka.tiffbitmapfactory.TiffBitmapFactory
+import org.beyka.tiffbitmapfactory.TiffSaver
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -93,10 +96,8 @@ object TiffCoder {
 
     internal fun decodeWithOptions(file: File, options: TiffBitmapFactory.Options): Bitmap? =
         runCatching { decodeLocalFile(file, options) }.getOrNull()?.apply {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                readIccProfile(file, options.inDirectoryNumber)
-                    ?.let(::readColorSpace)
-                    ?.let(::setColorSpace)
+            if (!options.inJustDecodeBounds && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                restoreColorInfo(file, options.inDirectoryNumber, this)
             }
         }
 
@@ -105,57 +106,142 @@ object TiffCoder {
     private fun decodeLocalFile(file: File, options: TiffBitmapFactory.Options): Bitmap? =
         TiffBitmapFactory.decodeFile(file, options)
 
+    /** Pass zero for a new file, then append consecutive pages in order. */
     @JvmStatic
-    fun writeIccProfile(file: File, profile: ByteArray) {
-        require(profile.size in 128..MAX_PROFILE_BYTES)
+    fun savePage(
+        file: File,
+        bitmap: Bitmap,
+        page: Int,
+        compression: CompressionScheme,
+        iccProfile: ByteArray?
+    ) {
+        require(page in 0 until MAX_DIRECTORIES)
+        val options = TiffSaver.SaveOptions().apply {
+            compressionScheme = compression
+            orientation = Orientation.TOP_LEFT
+        }
+        // The native writer only accepts packed 8-bit RGBA for color output.
+        val image = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap
+        else bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        try {
+            val saved = if (page == 0) TiffSaver.saveBitmap(file, image, options)
+            else TiffSaver.appendBitmap(file, image, options)
+            check(saved)
+        } finally {
+            if (image !== bitmap) image.recycle()
+        }
+
+        if (compression == CompressionScheme.CCITTRLE ||
+            compression == CompressionScheme.CCITTFAX3 ||
+            compression == CompressionScheme.CCITTFAX4
+        ) return
+
+        writeColorInfo(file, page, iccProfile, encodeGainmap(bitmap), associatedAlpha = true)
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun writeIccProfile(file: File, profile: ByteArray, page: Int = 0) {
+        require(page in 0 until MAX_DIRECTORIES)
+        writeColorInfo(file, page, profile, null, associatedAlpha = false)
+    }
+
+    private fun writeColorInfo(
+        file: File,
+        page: Int,
+        profile: ByteArray?,
+        gainmap: ByteArray?,
+        associatedAlpha: Boolean
+    ) {
+        require(profile == null || profile.size in 128..MAX_PROFILE_BYTES)
         RandomAccessFile(file, "rw").use { output ->
             val order = checkNotNull(readByteOrder(output))
             check(output.readUnsignedShort(order) == CLASSIC_MAGIC)
-            val directory = readDirectory(output, output.readUnsignedInt(order), order)
-            val profileOffset = alignOffset(output.length())
-            val directoryOffset = alignOffset(profileOffset + profile.size)
-            check(directoryOffset <= 0xffff_ffffL)
-            val entry = ByteBuffer.allocate(12).order(order).apply {
-                putShort(ICC_TAG.toShort())
-                putShort(7)
-                putInt(profile.size)
-                putInt(profileOffset.toInt())
-            }.array()
-            val entries = (directory.entries.filter { tag(it, order) != ICC_TAG } + listOf(entry))
-                .sortedBy { tag(it, order) }
-
-            output.seek(profileOffset)
-            output.write(profile)
-            output.seek(directoryOffset)
+            val directory = output.directoryAt(page, order)
+            val entries = directory.entries.toMutableList()
+            fun addData(id: Int, bytes: ByteArray) {
+                val offset = alignOffset(output.length())
+                check(offset + bytes.size <= 0xffff_ffffL)
+                output.seek(offset)
+                output.write(bytes)
+                entries.removeAll { tag(it, order) == id }
+                entries += ByteBuffer.allocate(12).order(order).apply {
+                    putShort(id.toShort())
+                    putShort(7)
+                    putInt(bytes.size)
+                    putInt(offset.toInt())
+                }.array()
+            }
+            if (profile != null) addData(ICC_TAG, profile)
+            if (gainmap != null) addData(GAINMAP_TAG, gainmap)
+            if (associatedAlpha && entries.none { tag(it, order) == EXTRA_SAMPLES }) {
+                entries += ByteBuffer.allocate(12).order(order).apply {
+                    putShort(EXTRA_SAMPLES.toShort())
+                    putShort(3)
+                    putInt(1)
+                    putShort(1)
+                }.array()
+            }
+            val offset = alignOffset(output.length())
+            check(entries.size <= 65535 && offset + 6 + 12L * entries.size <= 0xffff_ffffL)
+            output.seek(offset)
             output.write(ByteBuffer.allocate(2).order(order).putShort(entries.size.toShort()).array())
-            entries.forEach(output::write)
+            entries.sortedBy { tag(it, order) }.forEach(output::write)
             output.write(ByteBuffer.allocate(4).order(order).putInt(directory.next.toInt()).array())
-            output.seek(4)
-            output.write(ByteBuffer.allocate(4).order(order).putInt(directoryOffset.toInt()).array())
+            output.seek(directory.link)
+            output.write(ByteBuffer.allocate(4).order(order).putInt(offset.toInt()).array())
         }
     }
 
-    private fun readIccProfile(file: File, page: Int): ByteArray? = runCatching {
-        RandomAccessFile(file, "r").use { input ->
-            val order = readByteOrder(input) ?: return@use null
-            if (input.readUnsignedShort(order) != CLASSIC_MAGIC) return@use null
-            var offset = input.readUnsignedInt(order)
-            repeat(page.coerceAtMost(MAX_DIRECTORIES)) {
-                if (offset == 0L) return@use null
-                offset = readDirectory(input, offset, order).next
+    // A private tag carries Android's gain map and metadata on a 1x1 base.
+    // The auxiliary image must not become another page in the TIFF directory chain.
+    private fun encodeGainmap(bitmap: Bitmap): ByteArray? {
+        if (Build.VERSION.SDK_INT < 34 || !bitmap.hasGainmap()) return null
+        val sample = createBitmap(1, 1)
+        return try {
+            sample.gainmap = bitmap.gainmap
+            val format = if (Build.VERSION.SDK_INT >= 36) Bitmap.CompressFormat.PNG
+            else Bitmap.CompressFormat.JPEG
+            ByteArrayOutputStream().use { output ->
+                check(sample.compress(format, 100, output))
+                check(output.size() <= MAX_GAINMAP_BYTES)
+                output.toByteArray()
             }
-            if (offset == 0L) return@use null
-            val entry = readDirectory(input, offset, order).entries.firstOrNull {
-                tag(it, order) == ICC_TAG
-            } ?: return@use null
-            val buffer = ByteBuffer.wrap(entry).order(order)
-            val size = buffer.getInt(4)
-            val profileOffset = buffer.getInt(8).toLong() and 0xffff_ffffL
-            check(size in 128..MAX_PROFILE_BYTES && profileOffset <= input.length() - size)
-            input.seek(profileOffset)
-            ByteArray(size).also(input::readFully)
+        } finally {
+            sample.recycle()
         }
-    }.getOrNull()
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun restoreColorInfo(file: File, page: Int, bitmap: Bitmap) {
+        runCatching {
+            RandomAccessFile(file, "r").use { input ->
+                val order = readByteOrder(input) ?: return
+                if (input.readUnsignedShort(order) != CLASSIC_MAGIC) return
+                val entries = input.directoryAt(page, order).entries
+                fun data(id: Int, sizes: IntRange): ByteArray? {
+                    val entry = entries.firstOrNull { tag(it, order) == id } ?: return null
+                    val buffer = ByteBuffer.wrap(entry).order(order)
+                    val size = buffer.getInt(4)
+                    val offset = buffer.getInt(8).toLong() and 0xffff_ffffL
+                    if (size !in sizes || offset > input.length() - size) return null
+                    input.seek(offset)
+                    return ByteArray(size).also(input::readFully)
+                }
+                data(ICC_TAG, 128..MAX_PROFILE_BYTES)?.let(::readColorSpace)?.let(bitmap::setColorSpace)
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val bytes = data(GAINMAP_TAG, 33..MAX_GAINMAP_BYTES) ?: return
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth != 1 || bounds.outHeight != 1) return
+                    if (bounds.outMimeType != "image/png" && bounds.outMimeType != "image/jpeg") return
+                    val sample = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+                    sample.gainmap?.let { bitmap.gainmap = it }
+                    sample.recycle()
+                }
+            }
+        }
+    }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
     private fun readColorSpace(iccProfile: ByteArray): ColorSpace? = runCatching {
@@ -187,13 +273,23 @@ object TiffCoder {
         info.outColorSpace
     }.getOrNull()
 
-    private fun readDirectory(input: RandomAccessFile, offset: Long, order: ByteOrder): Directory {
-        check(offset in CLASSIC_HEADER_SIZE.toLong()..input.length() - 6)
-        input.seek(offset)
-        val count = input.readUnsignedShort(order)
-        check(count.toLong() * 12 <= input.length() - offset - 6)
-        val entries = List(count) { ByteArray(12).also(input::readFully) }
-        return Directory(entries, input.readUnsignedInt(order))
+    private fun RandomAccessFile.directoryAt(page: Int, order: ByteOrder): Directory {
+        var link = 4L
+        repeat(page) {
+            seek(link)
+            val offset = readUnsignedInt(order)
+            check(offset in CLASSIC_HEADER_SIZE.toLong()..length() - 6)
+            seek(offset)
+            link = offset + 2 + readUnsignedShort(order) * 12L
+        }
+        seek(link)
+        val offset = readUnsignedInt(order)
+        check(offset in CLASSIC_HEADER_SIZE.toLong()..length() - 6)
+        seek(offset)
+        val count = readUnsignedShort(order)
+        check(count.toLong() * 12 <= length() - offset - 6)
+        val entries = List(count) { ByteArray(12).also(this::readFully) }
+        return Directory(entries, readUnsignedInt(order), link)
     }
 
     private fun alignOffset(offset: Long): Long = (offset + 1) and -2
@@ -201,8 +297,11 @@ object TiffCoder {
     private fun tag(entry: ByteArray, order: ByteOrder): Int =
         ByteBuffer.wrap(entry).order(order).short.toInt() and 0xffff
 
-    private data class Directory(val entries: List<ByteArray>, val next: Long)
+    private data class Directory(val entries: List<ByteArray>, val next: Long, val link: Long)
 
+    private const val EXTRA_SAMPLES = 338
+    private const val GAINMAP_TAG = 65000
+    private const val MAX_GAINMAP_BYTES = 64 * 1024 * 1024
     private const val ICC_TAG = 34675
     private const val MAX_PROFILE_BYTES = 1_048_576
 

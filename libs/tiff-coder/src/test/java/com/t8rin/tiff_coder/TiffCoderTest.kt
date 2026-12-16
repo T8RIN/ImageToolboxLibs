@@ -1,5 +1,7 @@
 package com.t8rin.tiff_coder
 
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +37,29 @@ class TiffCoderTest {
             writeBytes(bytes)
         }
         assertFalse(TiffCoder.isTiff(invalid))
+    }
+
+    @Test
+    fun writingMiddlePageProfilePreservesBothNeighbors() {
+        for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+            val file = tiff(order, big = false)
+            // Three empty directories, each holding a count and a next-directory offset.
+            val source = ByteBuffer.wrap(file.readBytes()).order(order)
+            source.putInt(10, 14)
+            source.putInt(16, 20)
+            file.writeBytes(source.array())
+
+            val profile = ByteArray(128) { it.toByte() }
+            TiffCoder.writeIccProfile(file, profile, page = 1)
+            assertEquals(3, TiffCoder.pageCount(file))
+            val result = ByteBuffer.wrap(file.readBytes()).order(order)
+            assertEquals(8, result.getInt(4))
+            val middle = result.getInt(10)
+            assertEquals(34675, result.getShort(middle + 2).toInt() and 0xffff)
+            assertEquals(20, result.getInt(middle + 14))
+            val offset = result.getInt(middle + 10)
+            assertArrayEquals(profile, result.array().copyOfRange(offset, offset + profile.size))
+        }
     }
 
     private fun tiff(order: ByteOrder, big: Boolean) =

@@ -10,6 +10,7 @@ plugins {
 android {
     namespace = "com.t8rin.imagetoolbox.app"
     compileSdk = libs.versions.androidCompileSdk.get().toIntOrNull()
+    compileSdkMinor = libs.versions.androidCompileSdkMinor.get().toIntOrNull()
 
     defaultConfig {
         applicationId = "com.t8rin.imagetoolbox.app"
