@@ -7,6 +7,8 @@ import android.os.Build
 import androidx.core.graphics.createBitmap
 import org.beyka.tiffbitmapfactory.CompressionScheme
 import org.beyka.tiffbitmapfactory.Orientation
+import org.beyka.tiffbitmapfactory.Photometric
+import org.beyka.tiffbitmapfactory.Tiff16
 import org.beyka.tiffbitmapfactory.TiffBitmapFactory
 import org.beyka.tiffbitmapfactory.TiffSaver
 import java.io.ByteArrayOutputStream
@@ -81,25 +83,73 @@ object TiffCoder {
         applyOrientation: Boolean = true,
         config: TiffBitmapFactory.ImageConfig = TiffBitmapFactory.ImageConfig.ARGB_8888
     ): Bitmap? {
-        if (!isTiff(file)) return null
-        val safeSampleSize = sampleSize.coerceAtLeast(1).takeHighestOneBit()
-        val options = TiffBitmapFactory.Options().apply {
-            inDirectoryNumber = page.coerceAtLeast(0)
-            inSampleSize = safeSampleSize
-            inUseOrientationTag = applyOrientation
-            inPreferredConfig = config
+        val bounds = readBounds(file, page.coerceAtLeast(0)) ?: return null
+        return decodePage(file, bounds, sampleSize.coerceAtLeast(1).takeHighestOneBit(), applyOrientation, config)
+    }
+
+    internal fun readBounds(file: File, page: Int): TiffBitmapFactory.Options? {
+        if (page !in 0 until pageCount(file)) return null
+        val bounds = TiffBitmapFactory.Options().apply {
+            inDirectoryNumber = page
+            inJustDecodeBounds = true
             inThrowException = false
             inAvailableMemory = MAX_DECODE_BYTES
         }
-        return decodeWithOptions(file, options)
+        runCatching { decodeLocalFile(file, bounds) }.onFailure { return null }
+        return bounds.takeIf { it.outWidth > 0 && it.outHeight > 0 }
     }
 
-    internal fun decodeWithOptions(file: File, options: TiffBitmapFactory.Options): Bitmap? =
-        runCatching { decodeLocalFile(file, options) }.getOrNull()?.apply {
-            if (!options.inJustDecodeBounds && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                restoreColorInfo(file, options.inDirectoryNumber, this)
+    private fun TiffBitmapFactory.Options.has16BitColor() = outBitsPerSample == 16 &&
+            (outPhotometric == Photometric.RGB || outPhotometric == Photometric.MINISBLACK ||
+                    outPhotometric == Photometric.MINISWHITE)
+
+    internal fun decodePage(
+        file: File,
+        bounds: TiffBitmapFactory.Options,
+        sampleSize: Int,
+        applyOrientation: Boolean = true,
+        config: TiffBitmapFactory.ImageConfig = TiffBitmapFactory.ImageConfig.ARGB_8888
+    ): Bitmap? {
+        val color = if (Build.VERSION.SDK_INT >= 26) {
+            runCatching { readColorInfo(file, bounds.inDirectoryNumber) }.getOrNull()
+        } else null
+        val bitmap = if (Build.VERSION.SDK_INT >= 26 && bounds.has16BitColor() &&
+            config == TiffBitmapFactory.ImageConfig.ARGB_8888
+        ) {
+            val swap = !applyOrientation && bounds.outImageOrientation in setOf(
+                Orientation.LEFT_TOP, Orientation.RIGHT_TOP, Orientation.RIGHT_BOT, Orientation.LEFT_BOT
+            )
+            val width = ((if (swap) bounds.outHeight else bounds.outWidth) - 1) / sampleSize + 1
+            val height = ((if (swap) bounds.outWidth else bounds.outHeight) - 1) / sampleSize + 1
+            if (width.toLong() * height > MAX_DECODE_BYTES / 8) return null
+            val space = color?.profile?.let(::readColorSpace) ?: ColorSpace.get(ColorSpace.Named.SRGB)
+            val output = Bitmap.createBitmap(width, height, Bitmap.Config.RGBA_F16, true, space)
+            val decoded = Tiff16.decode(
+                file.path, bounds.inDirectoryNumber, output, sampleSize, applyOrientation, MAX_DECODE_BYTES
+            )
+            if (!decoded) {
+                output.recycle()
+                return null
             }
+            output
+        } else {
+            bounds.inJustDecodeBounds = false
+            bounds.inSampleSize = sampleSize
+            bounds.inUseOrientationTag = applyOrientation
+            bounds.inPreferredConfig = config
+            val decoded = runCatching { decodeLocalFile(file, bounds) }.getOrNull() ?: return null
+            if (Build.VERSION.SDK_INT >= 29) {
+                color?.profile?.let(::readColorSpace)?.let { space ->
+                    runCatching { decoded.setColorSpace(space) }
+                }
+            }
+            decoded
         }
+        if (Build.VERSION.SDK_INT >= 34 && color?.gainmap != null) {
+            restoreGainmap(bitmap, color.gainmap)
+        }
+        return bitmap
+    }
 
     // Only app-owned files are passed here. The native FD overload closes the descriptor.
     @Suppress("DEPRECATION")
@@ -116,17 +166,23 @@ object TiffCoder {
         iccProfile: ByteArray?
     ) {
         require(page in 0 until MAX_DIRECTORIES)
-        val options = TiffSaver.SaveOptions().apply {
-            compressionScheme = compression
-            orientation = Orientation.TOP_LEFT
-        }
-        // The native writer only accepts packed 8-bit RGBA for color output.
-        val image = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap
-        else bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        val highPrecision = Build.VERSION.SDK_INT >= 26 && compression.supports16Bit() &&
+                (bitmap.config == Bitmap.Config.RGBA_F16 ||
+                        Build.VERSION.SDK_INT >= 33 && bitmap.config == Bitmap.Config.RGBA_1010102)
+        val config = if (highPrecision) Bitmap.Config.RGBA_F16 else Bitmap.Config.ARGB_8888
+        val image = if (bitmap.config == config) bitmap else bitmap.copy(config, false)
         try {
-            val saved = if (page == 0) TiffSaver.saveBitmap(file, image, options)
-            else TiffSaver.appendBitmap(file, image, options)
-            check(saved)
+            if (highPrecision) {
+                check(Tiff16.save(file.path, image, page > 0, Tiff16.compressionValue(compression)))
+            } else {
+                val options = TiffSaver.SaveOptions().apply {
+                    compressionScheme = compression
+                    orientation = Orientation.TOP_LEFT
+                }
+                val saved = if (page == 0) TiffSaver.saveBitmap(file, image, options)
+                else TiffSaver.appendBitmap(file, image, options)
+                check(saved)
+            }
         } finally {
             if (image !== bitmap) image.recycle()
         }
@@ -137,6 +193,32 @@ object TiffCoder {
         ) return
 
         writeColorInfo(file, page, iccProfile, encodeGainmap(bitmap), associatedAlpha = true)
+    }
+
+    private fun CompressionScheme.supports16Bit() = this == CompressionScheme.NONE ||
+            this == CompressionScheme.LZW || this == CompressionScheme.PACKBITS ||
+            this == CompressionScheme.DEFLATE || this == CompressionScheme.ADOBE_DEFLATE
+
+    /** Preserve all source samples when assembling a document without editing the pixels. */
+    fun copy16BitPage(
+        source: File,
+        sourcePage: Int,
+        file: File,
+        page: Int,
+        compression: CompressionScheme
+    ): Boolean {
+        require(page in 0 until MAX_DIRECTORIES && source.canonicalFile != file.canonicalFile)
+        if (!compression.supports16Bit() || readBounds(source, sourcePage)?.has16BitColor() != true) return false
+        check(
+            Tiff16.copyPage(
+                source.path, sourcePage, file.path, page > 0,
+                Tiff16.compressionValue(compression), MAX_DECODE_BYTES
+            )
+        )
+        readColorInfo(source, sourcePage)?.let {
+            writeColorInfo(file, page, it.profile, it.gainmap, associatedAlpha = false)
+        }
+        return true
     }
 
     @JvmStatic
@@ -212,34 +294,38 @@ object TiffCoder {
         }
     }
 
-    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
-    private fun restoreColorInfo(file: File, page: Int, bitmap: Bitmap) {
-        runCatching {
-            RandomAccessFile(file, "r").use { input ->
-                val order = readByteOrder(input) ?: return
-                if (input.readUnsignedShort(order) != CLASSIC_MAGIC) return
-                val entries = input.directoryAt(page, order).entries
-                fun data(id: Int, sizes: IntRange): ByteArray? {
-                    val entry = entries.firstOrNull { tag(it, order) == id } ?: return null
-                    val buffer = ByteBuffer.wrap(entry).order(order)
-                    val size = buffer.getInt(4)
-                    val offset = buffer.getInt(8).toLong() and 0xffff_ffffL
-                    if (size !in sizes || offset > input.length() - size) return null
-                    input.seek(offset)
-                    return ByteArray(size).also(input::readFully)
-                }
-                data(ICC_TAG, 128..MAX_PROFILE_BYTES)?.let(::readColorSpace)?.let(bitmap::setColorSpace)
-                if (Build.VERSION.SDK_INT >= 34) {
-                    val bytes = data(GAINMAP_TAG, 33..MAX_GAINMAP_BYTES) ?: return
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth != 1 || bounds.outHeight != 1) return
-                    if (bounds.outMimeType != "image/png" && bounds.outMimeType != "image/jpeg") return
-                    val sample = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
-                    sample.gainmap?.let { bitmap.gainmap = it }
-                    sample.recycle()
-                }
+    private class ColorInfo(val profile: ByteArray?, val gainmap: ByteArray?)
+
+    private fun readColorInfo(file: File, page: Int): ColorInfo? =
+        RandomAccessFile(file, "r").use { input ->
+            val order = readByteOrder(input) ?: return null
+            if (input.readUnsignedShort(order) != CLASSIC_MAGIC) return null
+            val entries = input.directoryAt(page, order).entries
+            fun data(id: Int, sizes: IntRange): ByteArray? {
+                val entry = entries.firstOrNull { tag(it, order) == id } ?: return null
+                val buffer = ByteBuffer.wrap(entry).order(order)
+                val size = buffer.getInt(4)
+                val offset = buffer.getInt(8).toLong() and 0xffff_ffffL
+                if (size !in sizes || offset > input.length() - size) return null
+                input.seek(offset)
+                return ByteArray(size).also(input::readFully)
             }
+            val profile = data(ICC_TAG, 128..MAX_PROFILE_BYTES)
+            val gainmap = data(GAINMAP_TAG, 33..MAX_GAINMAP_BYTES)
+            if (profile == null && gainmap == null) null else ColorInfo(profile, gainmap)
+        }
+
+    @androidx.annotation.RequiresApi(34)
+    private fun restoreGainmap(bitmap: Bitmap, bytes: ByteArray) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth != 1 || bounds.outHeight != 1) return
+        if (bounds.outMimeType != "image/png" && bounds.outMimeType != "image/jpeg") return
+        val sample = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+        try {
+            sample.gainmap?.let { bitmap.gainmap = it }
+        } finally {
+            sample.recycle()
         }
     }
 

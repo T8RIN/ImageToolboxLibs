@@ -22,8 +22,6 @@ import com.t8rin.tiff_coder.TiffCoder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
-import org.beyka.tiffbitmapfactory.Orientation
-import org.beyka.tiffbitmapfactory.TiffBitmapFactory
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -34,9 +32,10 @@ class TiffDecoder private constructor(
 
     override suspend fun decode(): DecodeResult? {
         currentCoroutineContext().ensureActive()
-        val bounds = readBounds() ?: return null
-        val sourceWidth = if (bounds.orientation.isRotated()) bounds.height else bounds.width
-        val sourceHeight = if (bounds.orientation.isRotated()) bounds.width else bounds.height
+        val bounds = TiffCoder.readBounds(file, options.tiffPage) ?: return null
+        val sourceWidth = bounds.outWidth
+        val sourceHeight = bounds.outHeight
+        if (sourceWidth.toLong() * sourceHeight > MAX_PIXELS) return null
         val (targetWidth, targetHeight) = targetDimensions(sourceWidth, sourceHeight)
         val sampleSize = DecodeUtils.calculateInSampleSize(
             srcWidth = sourceWidth,
@@ -45,16 +44,8 @@ class TiffDecoder private constructor(
             dstHeight = targetHeight,
             scale = options.scale
         )
-        val nativeOptions = TiffBitmapFactory.Options().apply {
-            inDirectoryNumber = options.tiffPage.coerceIn(0, bounds.pageCount - 1)
-            inSampleSize = sampleSize
-            inUseOrientationTag = true
-            inThrowException = false
-            inAvailableMemory = TiffCoder.MAX_DECODE_BYTES
-            inPreferredConfig = TiffBitmapFactory.ImageConfig.ARGB_8888
-        }
         var bitmap = runInterruptible {
-            TiffCoder.decodeWithOptions(file, nativeOptions)
+            TiffCoder.decodePage(file, bounds, sampleSize)
         } ?: return null
         currentCoroutineContext().ensureActive()
         if (bitmap.width != targetWidth || bitmap.height != targetHeight) {
@@ -63,7 +54,7 @@ class TiffDecoder private constructor(
             bitmap = resized
         }
         val config = requestedConfig()
-        if (bitmap.config != config) {
+        if (bounds.outBitsPerSample != 16 && bitmap.config != config) {
             val converted = bitmap.copy(config, false)
             if (converted != bitmap) bitmap.recycle()
             bitmap = converted
@@ -72,25 +63,6 @@ class TiffDecoder private constructor(
             image = bitmap.asImage(),
             isSampled = bitmap.width < sourceWidth || bitmap.height < sourceHeight
         )
-    }
-
-    private fun readBounds(): Bounds? {
-        val page = options.tiffPage.coerceAtLeast(0)
-        val pageCount = TiffCoder.pageCount(file)
-        if (page >= pageCount) return null
-        val nativeOptions = TiffBitmapFactory.Options().apply {
-            inDirectoryNumber = page
-            inJustDecodeBounds = true
-            inThrowException = false
-            inAvailableMemory = TiffCoder.MAX_DECODE_BYTES
-        }
-        TiffCoder.decodeWithOptions(file, nativeOptions)
-        val width = nativeOptions.outWidth
-        val height = nativeOptions.outHeight
-        val pixels = width.toLong() * height
-        if (width <= 0 || height <= 0 || pixels <= 0 || pixels > MAX_PIXELS
-        ) return null
-        return Bounds(width, height, pageCount, nativeOptions.outImageOrientation)
     }
 
     private fun targetDimensions(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
@@ -130,17 +102,6 @@ class TiffDecoder private constructor(
             return if (TiffCoder.isTiff(file)) TiffDecoder(file, options) else null
         }
     }
-
-    private data class Bounds(
-        val width: Int,
-        val height: Int,
-        val pageCount: Int,
-        val orientation: Orientation
-    )
-
-    private fun Orientation.isRotated(): Boolean = this == Orientation.LEFT_TOP ||
-            this == Orientation.RIGHT_TOP || this == Orientation.RIGHT_BOT ||
-            this == Orientation.LEFT_BOT
 
     private companion object {
         const val MAX_PIXELS = 100_000_000L

@@ -8,7 +8,7 @@ androidCmake = "3.22.1"
 
 jvmTarget = "21"
 
-libVersion = "8.4.5"
+libVersion = "8.4.6"
 
 kotlin = "2.4.21"
 kotlinxCoroutines = "1.11.0"
@@ -21,7 +21,7 @@ material3 = "1.5.0"
 composeVersion = "1.13.1"
 
 coil = "3.7.0"
-tiffdecoder = "1.0.6"
+tiffdecoder = "1.0.7"
 jxlCoder = "2.6.2"
 
 activityCompose = "1.13.0"
