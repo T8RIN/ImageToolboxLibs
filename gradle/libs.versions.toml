@@ -8,7 +8,7 @@ androidCmake = "3.22.1"
 
 jvmTarget = "21"
 
-libVersion = "8.4.9"
+libVersion = "8.5.0"
 
 kotlin = "2.4.21"
 kotlinxCoroutines = "1.11.0"
@@ -21,7 +21,6 @@ material3 = "1.5.0"
 composeVersion = "1.13.1"
 
 coil = "3.7.0"
-tiffdecoder = "1.0.8"
 jxlCoder = "2.6.2"
 
 activityCompose = "1.13.0"
@@ -47,7 +46,6 @@ coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" 
 junit = { module = "junit:junit", version.ref = "junit" }
 androidx-junit = { module = "androidx.test.ext:junit", version.ref = "junitVersion" }
 androidx-runner = { module = "androidx.test:runner", version.ref = "runner" }
-tiffdecoder = { module = "com.github.T8RIN:TiffDecoder", version.ref = "tiffdecoder" }
 jxl-coder = { module = "io.github.awxkee:jxl-coder-libjxl", version.ref = "jxlCoder" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
