@@ -40,6 +40,22 @@ class TiffCoderTest {
     }
 
     @Test
+    fun reducedImageBetweenPagesKeepsOriginalDirectoryIndices() {
+        for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+            val file = tiff(order, big = false)
+            val source = ByteBuffer.wrap(file.readBytes().copyOf(38)).order(order)
+            source.position(10)
+            source.putInt(14)
+            // Middle directory has a single NewSubfileType entry with the reduced image bit.
+            source.putShort(1).putShort(254).putShort(4).putInt(1).putInt(1).putInt(32)
+            file.writeBytes(source.array())
+
+            assertEquals(3, TiffCoder.pageCount(file))
+            assertEquals(listOf(0, 2), TiffCoder.pageIndices(file))
+        }
+    }
+
+    @Test
     fun writingMiddlePageProfilePreservesBothNeighbors() {
         for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
             val file = tiff(order, big = false)
