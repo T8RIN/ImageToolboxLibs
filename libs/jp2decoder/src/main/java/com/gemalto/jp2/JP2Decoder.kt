@@ -1,6 +1,7 @@
 package com.gemalto.jp2
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.util.Log
 import com.gemalto.jp2.Utils.J2K_CODESTREAM_MAGIC
 import com.gemalto.jp2.Utils.JP2_MAGIC
@@ -179,7 +180,28 @@ class JP2Decoder {
         return bmp
     }
 
-    private external fun decodeJP2File(filename: String, reduce: Int, layers: Int): Bitmap?
+    fun decodeRegion(region: Rect): Bitmap? {
+        require(!region.isEmpty && region.left >= 0 && region.top >= 0)
+        return decodeJP2File(
+            requireNotNull(fileName),
+            skipResolutions,
+            layersToDecode,
+            region.left,
+            region.top,
+            region.right,
+            region.bottom
+        )
+    }
+
+    private external fun decodeJP2File(
+        filename: String,
+        reduce: Int,
+        layers: Int,
+        left: Int = 0,
+        top: Int = 0,
+        right: Int = 0,
+        bottom: Int = 0
+    ): Bitmap?
 
     private external fun decodeJP2ByteArray(
         data: ByteArray,

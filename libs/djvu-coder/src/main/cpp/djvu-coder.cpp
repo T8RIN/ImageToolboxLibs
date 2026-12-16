@@ -77,7 +77,12 @@ Java_com_t8rin_djvu_1coder_DJVUDecoder_decodeDJVUFile(
         jobject thiz,
         jstring path,
         jint page,
-        jint dpi) {
+        jint dpi,
+        jintArray size,
+        jint left,
+        jint top,
+        jint right,
+        jint bottom) {
     const EncodingInterruption interruption(env);
     if (interruption.throwIfRequested() || !path || dpi <= 0) return nullptr;
     const std::unique_ptr<ddjvu_context_t, decltype(&ddjvu_context_release)> context(
@@ -101,12 +106,29 @@ Java_com_t8rin_djvu_1coder_DJVUDecoder_decodeDJVUFile(
         return nullptr;
     }
 
-    const auto width = static_cast<uint64_t>(ddjvu_page_get_width(decodedPage.get())) * 100 / dpi;
-    const auto height = static_cast<uint64_t>(ddjvu_page_get_height(decodedPage.get())) * 100 / dpi;
-    if (width == 0 || height == 0 || width > INT32_MAX / 4 || height > INT32_MAX / width || height > SIZE_MAX / 4 / width) {
+    const int pageWidth = ddjvu_page_get_width(decodedPage.get());
+    const int pageHeight = ddjvu_page_get_height(decodedPage.get());
+    if (size) {
+        const jint dimensions[] = {pageWidth, pageHeight};
+        env->SetIntArrayRegion(size, 0, 2, dimensions);
         return nullptr;
     }
-    const ddjvu_rect_t rect{0, 0, static_cast<unsigned int>(width), static_cast<unsigned int>(height)};
+
+    const auto scaledWidth = static_cast<int64_t>(pageWidth) * 100 / dpi;
+    const auto scaledHeight = static_cast<int64_t>(pageHeight) * 100 / dpi;
+    if (scaledWidth > INT32_MAX || scaledHeight > INT32_MAX) return nullptr;
+    const ddjvu_rect_t pageRect{0, 0, static_cast<unsigned int>(scaledWidth),
+                               static_cast<unsigned int>(scaledHeight)};
+    if (right == -1 && bottom == -1) {
+        right = scaledWidth;
+        bottom = scaledHeight;
+    }
+    if (right > scaledWidth || bottom > scaledHeight || right <= left || bottom <= top) return nullptr;
+    const auto width = static_cast<size_t>(right - left);
+    const auto height = static_cast<size_t>(bottom - top);
+    if (width > INT32_MAX / 4 || height > INT32_MAX / width || height > SIZE_MAX / 4 / width) {
+        return nullptr;
+    }
     const std::unique_ptr<ddjvu_format_t, decltype(&ddjvu_format_release)> format(
             ddjvu_format_create(DDJVU_FORMAT_RGB24, 0, nullptr), ddjvu_format_release);
     if (!format) return nullptr;
@@ -116,15 +138,16 @@ Java_com_t8rin_djvu_1coder_DJVUDecoder_decodeDJVUFile(
     constexpr unsigned int rowsPerBand = 128;
     const size_t rowSize = width * 3;
     std::unique_ptr<unsigned char, decltype(&free)> rgb(
-            static_cast<unsigned char *>(malloc(rowSize * std::min(rowsPerBand, rect.h))), free);
+            static_cast<unsigned char *>(malloc(rowSize * std::min<size_t>(rowsPerBand, height))), free);
     std::unique_ptr<unsigned char, decltype(&free)> rgba(
             static_cast<unsigned char *>(malloc(width * height * 4)), free);
     if (!rgb || !rgba) return nullptr;
 
-    for (unsigned int y = 0; y < rect.h; y += rowsPerBand) {
+    for (unsigned int y = 0; y < height; y += rowsPerBand) {
         if (interruption.throwIfRequested()) return nullptr;
-        const ddjvu_rect_t band{0, static_cast<int>(y), rect.w, std::min(rowsPerBand, rect.h - y)};
-        if (!ddjvu_page_render(decodedPage.get(), DDJVU_RENDER_COLOR, &rect, &band, format.get(),
+        const ddjvu_rect_t band{left, top + static_cast<int>(y), static_cast<unsigned int>(width),
+                               std::min(rowsPerBand, static_cast<unsigned int>(height) - y)};
+        if (!ddjvu_page_render(decodedPage.get(), DDJVU_RENDER_COLOR, &pageRect, &band, format.get(),
                                rowSize, reinterpret_cast<char *>(rgb.get()))) {
             return nullptr;
         }
