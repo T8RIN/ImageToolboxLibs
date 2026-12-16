@@ -8,6 +8,34 @@
 #include <vector>
 #include "ColorUtils.h"
 
+namespace {
+
+inline int histogramBin(float value) {
+    return value > 0.f ? static_cast<int>(std::min(value, 1.f) * 255.f + 0.5f) : 0;
+}
+
+inline RGB readPixel(const uint8_t *row, int x, int format) {
+    if (format == ANDROID_BITMAP_FORMAT_RGBA_F16) {
+        const auto *pixel = reinterpret_cast<const __fp16 *>(row) + x * 4;
+        return RGB(histogramBin(pixel[0]), histogramBin(pixel[1]), histogramBin(pixel[2]));
+    }
+    if (format == ANDROID_BITMAP_FORMAT_RGB_565) {
+        const auto pixel = reinterpret_cast<const uint16_t *>(row)[x];
+        return RGB(((pixel >> 11) * 255 + 15) / 31, (((pixel >> 5) & 63) * 255 + 31) / 63,
+                   ((pixel & 31) * 255 + 15) / 31);
+    }
+    if (format == ANDROID_BITMAP_FORMAT_RGBA_1010102) {
+        const auto pixel = reinterpret_cast<const uint32_t *>(row)[x];
+        return RGB(((pixel & 1023) * 255 + 511) / 1023, (((pixel >> 10) & 1023) * 255 + 511) / 1023,
+                   (((pixel >> 20) & 1023) * 255 + 511) / 1023);
+    }
+    if (format == ANDROID_BITMAP_FORMAT_A_8) return RGB();
+    const auto *pixel = row + x * 4;
+    return RGB(pixel[0], pixel[1], pixel[2]);
+}
+
+}
+
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_com_t8rin_histogram_generator_HistogramGenerator_generate(JNIEnv *env, jobject,
@@ -28,32 +56,22 @@ Java_com_t8rin_histogram_generator_HistogramGenerator_generate(JNIEnv *env, jobj
     std::vector<int> blueHistogram(256, 0);
     std::vector<int> brightnessHistogram(101, 0);
 
-    uint32_t *line = (uint32_t *) pixels;
-
     for (int y = 0; y < height; ++y) {
         if (interruption.requested()) break;
+        const auto *row = static_cast<const uint8_t *>(pixels) + y * info.stride;
         for (int x = 0; x < width; ++x) {
-            uint32_t pixel = line[x];
-            uint8_t blue = (pixel >> 16) & 0xFF;
-            uint8_t green = (pixel >> 8) & 0xFF;
-            uint8_t red = pixel & 0xFF;
-
-            redHistogram[red]++;
-            greenHistogram[green]++;
-            blueHistogram[blue]++;
-
-            int luma = round(colorToLAB(RGB(red, green, blue)).l);
-
-            brightnessHistogram[luma]++;
+            const RGB rgb = readPixel(row, x, info.format);
+            redHistogram[rgb.r]++;
+            greenHistogram[rgb.g]++;
+            blueHistogram[rgb.b]++;
+            brightnessHistogram[std::lround(colorToLAB(rgb).l)]++;
         }
-        line = (uint32_t *) ((char *) line + info.stride);
     }
 
     AndroidBitmap_unlockPixels(env, bitmap);
 
     if (interruption.throwIfRequested()) return nullptr;
 
-    // Convert to List<FloatArray>
     jclass arrayListClass = env->FindClass("java/util/ArrayList");
     jmethodID arrayListInit = env->GetMethodID(arrayListClass, "<init>", "()V");
     jobject arrayList = env->NewObject(arrayListClass, arrayListInit);

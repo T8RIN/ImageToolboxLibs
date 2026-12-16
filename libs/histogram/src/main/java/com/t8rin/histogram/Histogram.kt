@@ -2,6 +2,7 @@ package com.t8rin.histogram
 
 import android.graphics.Bitmap
 import com.t8rin.histogram.generator.HistogramGenerator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 
 data class Histogram(
@@ -22,7 +23,7 @@ data class Histogram(
 
         suspend fun from(
             bitmap: Bitmap
-        ): Histogram = runInterruptible {
+        ): Histogram = runInterruptible(Dispatchers.Default) {
             val data = HistogramGenerator.generate(bitmap).map { floats ->
                 floats.map { it.toDouble() }
             }

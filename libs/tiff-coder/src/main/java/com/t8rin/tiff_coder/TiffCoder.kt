@@ -56,7 +56,15 @@ object TiffCoder {
     }.getOrDefault(false)
 
     @JvmStatic
-    fun pageCount(file: File): Int = runCatching {
+    fun pageCount(file: File): Int = scanDirectories(file)
+
+    /** Directory numbers of actual pages, excluding reduced-resolution previews. */
+    fun pageIndices(file: File): List<Int> {
+        val pages = mutableListOf<Int>()
+        return if (scanDirectories(file, pages) == 0) emptyList() else pages
+    }
+
+    private fun scanDirectories(file: File, pages: MutableList<Int>? = null): Int = runCatching {
         RandomAccessFile(file, "r").use { input ->
             val order = readByteOrder(input) ?: return@use 0
             val magic = input.readUnsignedShort(order)
@@ -70,7 +78,7 @@ object TiffCoder {
             } else {
                 input.readUnsignedInt(order)
             }
-            countDirectories(input, offset, bigTiff, order)
+            countDirectories(input, offset, bigTiff, order, pages)
         }
     }.getOrDefault(0)
 
@@ -385,6 +393,7 @@ object TiffCoder {
 
     private data class Directory(val entries: List<ByteArray>, val next: Long, val link: Long)
 
+    private const val NEW_SUBFILE_TYPE = 254
     private const val EXTRA_SAMPLES = 338
     private const val GAINMAP_TAG = 65000
     private const val MAX_GAINMAP_BYTES = 64 * 1024 * 1024
@@ -397,7 +406,8 @@ object TiffCoder {
         input: RandomAccessFile,
         firstOffset: Long,
         bigTiff: Boolean,
-        order: ByteOrder
+        order: ByteOrder,
+        pages: MutableList<Int>?
     ): Int {
         val visited = HashSet<Long>()
         var offset = firstOffset
@@ -415,11 +425,33 @@ object TiffCoder {
                     ?: return 0
             val nextSize = if (bigTiff) 8L else 4L
             if (nextPosition < 0 || nextPosition > input.length() - nextSize) return 0
+            if (pages != null && (count == 0 || !input.isReducedImage(entries, order, bigTiff))) {
+                pages.add(count)
+            }
             input.seek(nextPosition)
             offset = if (bigTiff) input.readLong(order) else input.readUnsignedInt(order)
             count++
         }
         return if (offset == 0L) count else 0
+    }
+
+    private fun RandomAccessFile.isReducedImage(
+        entries: Long,
+        order: ByteOrder,
+        bigTiff: Boolean
+    ): Boolean {
+        // IFD entries are sorted by tag. NewSubfileType precedes ImageWidth.
+        repeat(entries.toInt()) {
+            val tag = readUnsignedShort(order)
+            if (tag > NEW_SUBFILE_TYPE) return false
+            if (tag == NEW_SUBFILE_TYPE) {
+                if (readUnsignedShort(order) != 4) return false
+                val count = if (bigTiff) readLong(order) else readUnsignedInt(order)
+                return count == 1L && readUnsignedInt(order) and 1L != 0L
+            }
+            skipBytes(if (bigTiff) 18 else 10)
+        }
+        return false
     }
 
     private fun readByteOrder(input: RandomAccessFile): ByteOrder? {

@@ -66,7 +66,7 @@ fun ImageHistogram(
         mutableStateOf<Bitmap?>(null)
     }
     LaunchedEffect(model) {
-        image = context.imageLoader.execute(
+        image = if (model is Bitmap) model else context.imageLoader.execute(
             ImageRequest.Builder(context)
                 .allowHardware(false)
                 .data(model)
@@ -107,17 +107,13 @@ fun ImageHistogram(
     var histogramType by rememberSaveable(initialType, onSwapType) {
         mutableStateOf(initialType)
     }
-    var histogram by remember(image) {
+    var histogram by remember {
         mutableStateOf(Histogram.Empty)
     }
     val (redData, greenData, blueData, whiteData) = histogram
 
-    LaunchedEffect(histogram, image) {
-        if (histogram == Histogram.Empty) {
-            image?.let { bitmap ->
-                histogram = Histogram.from(bitmap)
-            }
-        }
+    LaunchedEffect(image) {
+        histogram = image?.let { Histogram.from(it) } ?: Histogram.Empty
     }
 
     AnimatedVisibility(

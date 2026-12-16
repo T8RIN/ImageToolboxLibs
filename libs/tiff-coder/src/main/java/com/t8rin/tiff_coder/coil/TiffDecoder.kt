@@ -32,14 +32,27 @@ class TiffDecoder private constructor(
 
     override suspend fun decode(): DecodeResult? {
         currentCoroutineContext().ensureActive()
-        val bounds = TiffCoder.readBounds(file, options.tiffPage) ?: return null
+        var bounds = TiffCoder.readBounds(file, options.tiffPage) ?: return null
         val sourceWidth = bounds.outWidth
         val sourceHeight = bounds.outHeight
-        if (sourceWidth.toLong() * sourceHeight > MAX_PIXELS) return null
         val (targetWidth, targetHeight) = targetDimensions(sourceWidth, sourceHeight)
+        if (targetWidth.toLong() * targetHeight > MAX_PIXELS) return null
+        if (bounds.outTileWidth > 0 && bounds.outDirectoryCount > 1 && options.size != Size.ORIGINAL) {
+            val page = options.tiffPage
+            val end = TiffCoder.pageIndices(file).firstOrNull { it > page } ?: bounds.outDirectoryCount
+            for (index in page + 1 until end) {
+                currentCoroutineContext().ensureActive()
+                val level = TiffCoder.readBounds(file, index) ?: break
+                if (level.outWidth < targetWidth || level.outHeight < targetHeight ||
+                    level.outWidth >= bounds.outWidth || level.outHeight >= bounds.outHeight
+                ) break
+                bounds = level
+            }
+        }
+        if (bounds.outWidth.toLong() * bounds.outHeight > MAX_PIXELS) return null
         val sampleSize = DecodeUtils.calculateInSampleSize(
-            srcWidth = sourceWidth,
-            srcHeight = sourceHeight,
+            srcWidth = bounds.outWidth,
+            srcHeight = bounds.outHeight,
             dstWidth = targetWidth,
             dstHeight = targetHeight,
             scale = options.scale
