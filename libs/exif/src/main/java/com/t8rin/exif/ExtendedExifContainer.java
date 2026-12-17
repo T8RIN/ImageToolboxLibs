@@ -845,15 +845,6 @@ final class ExtendedExifContainer {
                 && signature[2] == 0 && (signature[3] & 0xff) == 42);
     }
 
-    static ExtractedExif readJxl(InputStream input) throws IOException {
-        File source = spoolToTemporaryFile(input, "jxl-read");
-        try {
-            return readJxl(source);
-        } finally {
-            deleteTemporaryFile(source);
-        }
-    }
-
     static ExtractedExif readJxl(byte[] file) throws IOException {
         if (startsWith(file, JXL_CODESTREAM_SIGNATURE)) {
             return null;
@@ -942,15 +933,6 @@ final class ExtendedExifContainer {
             if (!inserted) {
                 writeSmallBox(output, "Exif", exifPayload);
             }
-        }
-    }
-
-    static ExtractedExif readJp2(InputStream input) throws IOException {
-        File source = spoolToTemporaryFile(input, "jp2-read");
-        try {
-            return readJp2(source);
-        } finally {
-            deleteTemporaryFile(source);
         }
     }
 
@@ -1057,15 +1039,6 @@ final class ExtendedExifContainer {
             if (!inserted) {
                 writeSmallBox(output, "uuid", exifPayload);
             }
-        }
-    }
-
-    static ExtractedExif readIsoBmff(InputStream input) throws IOException {
-        File source = spoolToTemporaryFile(input, "bmff-read");
-        try {
-            return readIsoBmff(source);
-        } finally {
-            deleteTemporaryFile(source);
         }
     }
 
@@ -1202,7 +1175,7 @@ final class ExtendedExifContainer {
 
             // Tolerate files where iinf was not updated but iloc still contains an Exif item.
             for (ItemLocation location : info.iloc.items) {
-                if (info.exifItemIds.contains(location.itemId)) {
+                if (info.exifItemIds.contains(location.itemId) || info.isImageItem(location.itemId)) {
                     continue;
                 }
                 ExtractedExif extracted = tryReadIsoBmffLocation(file, meta, info, location);
@@ -1423,7 +1396,8 @@ final class ExtendedExifContainer {
                     }
                 }
                 for (ItemLocation location : context.info.iloc.items) {
-                    if (context.info.exifItemIds.contains(location.itemId)) {
+                    if (context.info.exifItemIds.contains(location.itemId)
+                            || context.info.isImageItem(location.itemId)) {
                         continue;
                     }
                     ExtractedExif extracted = tryReadIsoBmffLocation(
@@ -3016,7 +2990,7 @@ final class ExtendedExifContainer {
     }
 
 
-    private static File spoolToTemporaryFile(InputStream input, String purpose)
+    static File spoolToTemporaryFile(InputStream input, String purpose)
             throws IOException {
         require(input != null, "Input stream is null");
         File file = File.createTempFile("itbx-" + purpose + "-", ".tmp");
@@ -3032,7 +3006,7 @@ final class ExtendedExifContainer {
         }
     }
 
-    private static void deleteTemporaryFile(File file) {
+    static void deleteTemporaryFile(File file) {
         if (file != null && file.exists() && !file.delete()) {
             file.deleteOnExit();
         }
@@ -3542,17 +3516,21 @@ final class ExtendedExifContainer {
             return max + 1;
         }
 
+        boolean isImageItem(int id) {
+            String type = iinf == null ? null : iinf.itemTypes.get(id);
+            return "av01".equals(type) || "av02".equals(type)
+                    || "hvc1".equals(type) || "hev1".equals(type)
+                    || "vvc1".equals(type) || "vvi1".equals(type)
+                    || "grid".equals(type) || "iden".equals(type);
+        }
+
         int firstImageItemId() {
             if (iinf == null) {
                 return -1;
             }
-            for (java.util.Map.Entry<Integer, String> entry : iinf.itemTypes.entrySet()) {
-                String type = entry.getValue();
-                if ("av01".equals(type) || "av02".equals(type)
-                        || "hvc1".equals(type) || "hev1".equals(type)
-                        || "vvc1".equals(type) || "vvi1".equals(type)
-                        || "grid".equals(type) || "iden".equals(type)) {
-                    return entry.getKey();
+            for (Integer id : iinf.itemTypes.keySet()) {
+                if (isImageItem(id)) {
+                    return id;
                 }
             }
             return -1;

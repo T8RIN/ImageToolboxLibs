@@ -27,6 +27,7 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import android.annotation.SuppressLint;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -34,6 +35,7 @@ import android.location.Location;
 import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
@@ -69,6 +71,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.text.ParsePosition;
@@ -3739,7 +3742,7 @@ public class ExifInterface {
 
     /**
      * Parsing EXIF data requires seek (moving to any position in the stream), so all MIME
-     * types should support seek via mark/reset, unless the MIME type specifies the position and
+     * types should support seek, unless the MIME type specifies the position and
      * length of the EXIF data and the EXIF data can be read from the file and wrapped with a
      * ByteArrayInputStream.
      */
@@ -4581,6 +4584,10 @@ public class ExifInterface {
      * type and the content of the input stream.
      */
     private void loadAttributes(@NonNull InputStream in) {
+        File container = null;
+        ParcelFileDescriptor descriptor = null;
+        File temporaryFile = null;
+        FileInputStream temporaryInput = null;
         try {
             // Initialize mAttributes.
             for (int i = 0; i < EXIF_TAGS.length; ++i) {
@@ -4588,8 +4595,37 @@ public class ExifInterface {
             }
             // Check file type
             if (!mIsExifDataOnly) {
-                in = new BufferedInputStream(in, SIGNATURE_CHECK_SIZE);
-                mMimeType = getMimeType((BufferedInputStream) in);
+                boolean needsBuffer = mSeekableFileDescriptor == null && mAssetInputStream == null
+                        && !(in instanceof ByteArrayInputStream);
+                if (mSeekableFileDescriptor != null) {
+                    in = new SeekableFileInputStream((FileInputStream) in);
+                } else if (needsBuffer) {
+                    in = new BufferedInputStream(in, SIGNATURE_CHECK_SIZE);
+                }
+                mMimeType = getMimeType(in);
+                boolean fileContainer = mMimeType == IMAGE_TYPE_HEIC || mMimeType == IMAGE_TYPE_AVIF
+                        || mMimeType == IMAGE_TYPE_JXL || mMimeType == IMAGE_TYPE_JP2;
+                if (fileContainer) {
+                    if (mFilename != null) {
+                        container = new File(mFilename);
+                    } else if (in instanceof SeekableFileInputStream
+                            && ((SeekableFileInputStream) in).isWholeFile()) {
+                        // Keep the descriptor alive while RandomAccessFile reopens the source.
+                        descriptor = ParcelFileDescriptor.dup(mSeekableFileDescriptor);
+                        File file = new File("/proc/self/fd/" + descriptor.getFd());
+                        if (file.isFile() && file.canRead()) {
+                            container = file;
+                        }
+                    }
+                }
+                boolean streamTiff = needsBuffer && (mMimeType == IMAGE_TYPE_TIFF
+                        || mMimeType == IMAGE_TYPE_ORF || mMimeType == IMAGE_TYPE_RW2);
+                if (streamTiff || (fileContainer && container == null)) {
+                    temporaryFile = ExtendedExifContainer.spoolToTemporaryFile(in, "exif-read");
+                    container = temporaryFile;
+                    temporaryInput = new FileInputStream(temporaryFile);
+                    in = new SeekableFileInputStream(temporaryInput);
+                }
             }
             if (shouldSupportSeek(mMimeType)) {
                 SeekableByteOrderedDataInputStream inputStream =
@@ -4600,11 +4636,17 @@ public class ExifInterface {
                     }
                 } else {
                     if (mMimeType == IMAGE_TYPE_HEIC || mMimeType == IMAGE_TYPE_AVIF) {
-                        getHeifAttributes(inputStream, mMimeType);
+                        ExtendedExifContainer.ExtractedExif exif =
+                                ExtendedExifContainer.readIsoBmff(container);
+                        if (exif == null) {
+                            getHeifAttributes(inputStream, mMimeType);
+                        } else {
+                            readExtendedContainerExif(exif);
+                        }
                     } else if (mMimeType == IMAGE_TYPE_JXL) {
-                        getJxlAttributes(inputStream);
+                        readExtendedContainerExif(ExtendedExifContainer.readJxl(container));
                     } else if (mMimeType == IMAGE_TYPE_JP2) {
-                        getJp2Attributes(inputStream);
+                        readExtendedContainerExif(ExtendedExifContainer.readJp2(container));
                     } else if (mMimeType == IMAGE_TYPE_TIFF) {
                         getRawAttributes(inputStream);
                     } else if (mMimeType == IMAGE_TYPE_ORF) {
@@ -4640,6 +4682,9 @@ public class ExifInterface {
                         + "or a corrupted JPEG file to ExifInterface.", e);
             }
         } finally {
+            closeQuietly(descriptor);
+            closeQuietly(temporaryInput);
+            ExtendedExifContainer.deleteTemporaryFile(temporaryFile);
             addDefaultValuesForCompatibility();
             snapshotOriginalAttributes();
             if (DEBUG) {
@@ -5428,7 +5473,7 @@ public class ExifInterface {
     }
 
     // Checks the type of image file
-    private int getMimeType(BufferedInputStream in) throws IOException {
+    private int getMimeType(InputStream in) throws IOException {
         in.mark(SIGNATURE_CHECK_SIZE);
         byte[] signatureCheckBytes = new byte[SIGNATURE_CHECK_SIZE];
         in.read(signatureCheckBytes);
@@ -5879,39 +5924,6 @@ public class ExifInterface {
         }
     }
 
-    // Support for getting MediaMetadataRetriever.METADATA_KEY_EXIF_OFFSET and
-    // MediaMetadataRetriever.METADATA_KEY_EXIF_LENGTH was added in SDK 28 for HEIC and in SDK 31
-    // for AVIF.
-
-    private void getJxlAttributes(final SeekableByteOrderedDataInputStream in)
-            throws IOException {
-        in.seek(0);
-        ExtendedExifContainer.ExtractedExif extracted =
-                ExtendedExifContainer.readJxl(in);
-        readExtendedContainerExif(extracted);
-    }
-
-    private void getJp2Attributes(final SeekableByteOrderedDataInputStream in)
-            throws IOException {
-        in.seek(0);
-        ExtendedExifContainer.ExtractedExif extracted =
-                ExtendedExifContainer.readJp2(in);
-        readExtendedContainerExif(extracted);
-    }
-
-    private boolean tryReadIsoBmffExif(final SeekableByteOrderedDataInputStream in)
-            throws IOException {
-        in.seek(0);
-        ExtendedExifContainer.ExtractedExif extracted =
-                ExtendedExifContainer.readIsoBmff(in);
-        if (extracted == null) {
-            in.seek(0);
-            return false;
-        }
-        readExtendedContainerExif(extracted);
-        return true;
-    }
-
     private void readExtendedContainerExif(
             @Nullable ExtendedExifContainer.ExtractedExif extracted) throws IOException {
         if (extracted == null || extracted.tiffPayload().length == 0) {
@@ -5930,10 +5942,6 @@ public class ExifInterface {
 
     private void getHeifAttributes(final SeekableByteOrderedDataInputStream in, int imageType)
             throws IOException {
-        if (tryReadIsoBmffExif(in)) {
-            return;
-        }
-
         if (Build.VERSION.SDK_INT >= 28) {
             if (imageType == IMAGE_TYPE_AVIF && Build.VERSION.SDK_INT < 31) {
                 throw new UnsupportedOperationException("Reading EXIF from AVIF files "
@@ -7050,7 +7058,8 @@ public class ExifInterface {
         }
     }
 
-    private void parseTiffHeaders(ByteOrderedDataInputStream dataInputStream) throws IOException {
+    private void parseTiffHeaders(SeekableByteOrderedDataInputStream dataInputStream)
+            throws IOException {
         // Read byte order
         mExifByteOrder = readByteOrder(dataInputStream);
         // Set byte order
@@ -7065,10 +7074,7 @@ public class ExifInterface {
         if (firstIfdOffset < 8) {
             throw new IOException("Invalid first Ifd offset: " + firstIfdOffset);
         }
-        firstIfdOffset -= 8;
-        if (firstIfdOffset > 0) {
-            dataInputStream.skipFully(firstIfdOffset);
-        }
+        dataInputStream.seek(firstIfdOffset);
     }
 
     // Reads image file directory, which is a tag group in EXIF.
@@ -7917,9 +7923,36 @@ public class ExifInterface {
         return new Pair<>(IFD_FORMAT_STRING, -1);
     }
 
-    // An input stream class that can parse both little and big endian order data and also
-    // supports seeking to any position in the stream via mark/reset.
+    // Keep only the current buffer, even when the first TIFF directory follows all pixel data.
+    private static final class SeekableFileInputStream extends BufferedInputStream {
+        private final FileChannel mChannel;
+        private final long mStart;
+
+        SeekableFileInputStream(FileInputStream input) throws IOException {
+            super(input, SIGNATURE_CHECK_SIZE);
+            mChannel = input.getChannel();
+            mStart = mChannel.position();
+        }
+
+        boolean isWholeFile() {
+            return mStart == 0 && !(in instanceof AssetFileDescriptor.AutoCloseInputStream);
+        }
+
+        void seek(long position, int current) throws IOException {
+            long distance = position - current;
+            if (distance >= 0 && distance <= count - pos) {
+                pos += (int) distance;
+                return;
+            }
+            mChannel.position(mStart + position);
+            pos = count = 0;
+            markpos = -1;
+        }
+    }
+
     private static class SeekableByteOrderedDataInputStream extends ByteOrderedDataInputStream {
+        private SeekableFileInputStream mFileInput;
+
         SeekableByteOrderedDataInputStream(byte[] bytes) throws IOException {
             super(bytes);
             // No need to check if mark is supported here since ByteOrderedDataInputStream will
@@ -7927,12 +7960,12 @@ public class ExifInterface {
             mDataInputStream.mark(Integer.MAX_VALUE);
         }
 
-        /**
-         * Given input stream should support mark/reset, and should be set to the beginning of
-         * the stream.
-         */
         SeekableByteOrderedDataInputStream(InputStream in) throws IOException {
             super(in);
+            if (in instanceof SeekableFileInputStream) {
+                mFileInput = (SeekableFileInputStream) in;
+                return;
+            }
             if (!in.markSupported()) {
                 throw new IllegalArgumentException("Cannot create "
                         + "SeekableByteOrderedDataInputStream with stream that does not support "
@@ -7949,6 +7982,14 @@ public class ExifInterface {
          * beginning of the stream).
          */
         public void seek(long position) throws IOException {
+            if (position < 0) {
+                throw new IOException("Invalid seek position: " + position);
+            }
+            if (mFileInput != null) {
+                mFileInput.seek(position, mPosition);
+                mPosition = (int) position;
+                return;
+            }
             if (mPosition > position) {
                 mPosition = 0;
                 mDataInputStream.reset();
