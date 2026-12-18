@@ -13,10 +13,10 @@ import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.exifinterface.media.ExifInterface;
 
 import com.t8rin.crop.advanced.callback.BitmapLoadCallback;
 import com.t8rin.crop.advanced.task.BitmapLoadTask;
-import com.t8rin.exif.ExifInterface;
 
 import java.io.Closeable;
 import java.io.IOException;

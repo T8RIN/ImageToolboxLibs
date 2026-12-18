@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.scale
 import androidx.core.net.toUri
+import androidx.exifinterface.media.ExifInterface
 import coil3.imageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -49,7 +50,6 @@ import com.t8rin.crop.advanced.util.ImageHeaderParser
 import com.t8rin.crop.advanced.view.AdvancedCropView
 import com.t8rin.crop.advanced.view.OverlayView
 import com.t8rin.crop.advanced.view.TransformImageView
-import com.t8rin.exif.ExifInterface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart

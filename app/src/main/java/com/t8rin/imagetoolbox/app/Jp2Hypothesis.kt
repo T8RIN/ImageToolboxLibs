@@ -13,7 +13,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -22,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import coil3.compose.AsyncImage
 import coil3.imageLoader
 import coil3.request.ImageRequest
@@ -33,22 +31,14 @@ import coil3.size.Size
 import coil3.transform.Transformation
 import coil3.util.DebugLogger
 import com.gemalto.jp2.coil.Jpeg2000Decoder
-import com.t8rin.awebp.coil.AnimatedWebPDecoder
-import com.t8rin.awebp.decoder.AnimatedWebpDecoder
 import com.t8rin.djvu_coder.coil.DjvuDecoder
-import com.t8rin.psd.coil.PsdDecoder
 import com.t8rin.qoi_coder.coil.QoiDecoder
-import kotlinx.coroutines.flow.onCompletion
 import kotlin.random.Random
 
 @Composable
 fun MainActivity.Jp2Hypothesis() {
     var source by remember {
         mutableStateOf("https://huggingface.co/Carve/LaMa-ONNX/resolve/main/image.jpg")
-    }
-
-    var target by remember {
-        mutableStateOf<String>("")
     }
 
     var pos by remember {
@@ -65,15 +55,6 @@ fun MainActivity.Jp2Hypothesis() {
 
     val pickImage: () -> Unit = {
         imagePicker.launch(arrayOf("image/*"))
-    }
-
-    val imagePicker2 =
-        rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocument()) {
-            target = it?.toString() ?: ""
-        }
-
-    val pickImage2: () -> Unit = {
-        imagePicker2.launch(arrayOf("image/*"))
     }
 
 //    var isLoading by remember {
@@ -103,10 +84,8 @@ fun MainActivity.Jp2Hypothesis() {
             imageLoader.newBuilder().components {
                 //add(AnimatedAVIFDecoder.Factory())
                 add(DjvuDecoder.Factory())
-                add(AnimatedWebPDecoder.Factory())
                 add(Jpeg2000Decoder.Factory())
                 add(QoiDecoder.Factory())
-                add(PsdDecoder.Factory())
             }.logger(DebugLogger()).build()
         }
 
@@ -273,27 +252,6 @@ fun MainActivity.Jp2Hypothesis() {
                 modifier = Modifier.weight(1f),
                 contentDescription = null
             )
-            var model by remember {
-                mutableStateOf<Any?>(Unit)
-            }
-            LaunchedEffect(target) {
-                if (target.isEmpty()) return@LaunchedEffect
-                AnimatedWebpDecoder(
-                    context = this@Jp2Hypothesis,
-                    sourceUri = target.toUri(),
-                    coroutineScope = this
-                ).frames().onCompletion {
-                    model = R.drawable.test
-                }.collect {
-                    model = it
-                }
-            }
-//            AsyncImage(
-//                model = model,
-//                imageLoader = imageLoader,
-//                modifier = Modifier.weight(1f),
-//                contentDescription = null
-//            )
         }
 
 //        Text("isDownloaded = ${LaMaProcessor.isDownloaded.collectAsState().value}")
@@ -332,9 +290,6 @@ fun MainActivity.Jp2Hypothesis() {
         Row {
             Button(onClick = pickImage) {
                 Text("Source")
-            }
-            Button(onClick = pickImage2) {
-                Text("Target")
             }
             Slider(
                 value = intensity,

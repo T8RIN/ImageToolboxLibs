@@ -8,13 +8,13 @@ androidCmake = "3.22.1"
 
 jvmTarget = "21"
 
-libVersion = "8.5.1"
+libVersion = "9.0.0"
 
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 kotlinxCoroutines = "1.11.0"
 agp = "9.5.3"
 
-androidxCore = "1.19.1"
+androidxCore = "1.20.0"
 desugaring = "2.1.5"
 
 material3 = "1.5.0"
@@ -23,17 +23,14 @@ composeVersion = "1.13.1"
 coil = "3.7.0"
 jxlCoder = "2.6.2"
 
-activityCompose = "1.13.0"
-androidAnimation = "3.0.5"
-vectordrawableAnimated = "1.2.0"
+activityCompose = "1.13.1"
+exifInterface = "1.4.2"
 junit = "4.13.2"
 junitVersion = "1.3.0"
 runner = "1.7.0"
 
 [libraries]
-androidx-vectordrawable-animated = { module = "androidx.vectordrawable:vectordrawable-animated", version.ref = "vectordrawableAnimated" }
-animation-awebp = { module = "com.github.penfeizhou.android.animation:awebp", version.ref = "androidAnimation" }
-animation-awebp-encoder = { module = "com.github.penfeizhou.android.animation:awebpencoder", version.ref = "androidAnimation" }
+androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifInterface" }
 
 androidx-material3 = { module = "androidx.compose.material3:material3", version.ref = "material3" }
 desugaring = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugaring" }

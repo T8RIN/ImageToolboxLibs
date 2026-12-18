@@ -33,7 +33,7 @@ package com.t8rin.crop.advanced.util;
 import android.text.TextUtils;
 import android.util.Log;
 
-import com.t8rin.exif.ExifInterface;
+import androidx.exifinterface.media.ExifInterface;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;

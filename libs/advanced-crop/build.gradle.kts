@@ -10,7 +10,7 @@ android {
 }
 
 dependencies {
-    implementation(projects.libs.exif)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.coil)
     testImplementation(libs.junit)
 }
