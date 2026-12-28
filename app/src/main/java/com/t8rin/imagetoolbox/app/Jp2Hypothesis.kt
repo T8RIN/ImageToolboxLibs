@@ -32,7 +32,6 @@ import coil3.transform.Transformation
 import coil3.util.DebugLogger
 import com.gemalto.jp2.coil.Jpeg2000Decoder
 import com.t8rin.djvu_coder.coil.DjvuDecoder
-import com.t8rin.qoi_coder.coil.QoiDecoder
 import kotlin.random.Random
 
 @Composable
@@ -85,7 +84,6 @@ fun MainActivity.Jp2Hypothesis() {
                 //add(AnimatedAVIFDecoder.Factory())
                 add(DjvuDecoder.Factory())
                 add(Jpeg2000Decoder.Factory())
-                add(QoiDecoder.Factory())
             }.logger(DebugLogger()).build()
         }
 

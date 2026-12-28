@@ -5,7 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.Surface
@@ -68,34 +67,11 @@ class MainActivity : ComponentActivity() {
                             .fillMaxSize()
                             .keepScreenOn()
                     ) {
-                        Column {
-//                            ImageHistogram(
-//                                model = R.drawable.test,
-//                                modifier = Modifier
-//                                    .padding(8.dp)
-//                                    .width(120.dp)
-//                                    .height(80.dp)
-//                                    .background(
-//                                        color = MaterialTheme.colorScheme.background,
-//                                        shape = RoundedCornerShape(2.dp)
-//                                    )
-//                                    .padding(8.dp),
-//                                onSwapType = { type ->
-//                                    when (type) {
-//                                        HistogramType.RGB -> HistogramType.Brightness
-//                                        HistogramType.Brightness -> HistogramType.Camera
-//                                        HistogramType.Camera -> HistogramType.RGB
-//                                    }
-//                                })
-//                            Box(Modifier.weight(1f)) {
-//                                AdvancedCropHypothesis()
-//                            }
-                            Box(Modifier
-                                .weight(1f)
-                                .systemBarsPadding()) {
-                                ProceduralTexturesHypothesis()
-                            }
-                        }
+                        GmicHypothesis(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .systemBarsPadding()
+                        )
                     }
                 }
             }

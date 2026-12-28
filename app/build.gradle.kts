@@ -48,21 +48,14 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.compose.ui)
     implementation(libs.androidx.material3)
-    implementation(projects.libs.androidwm)
-    implementation(projects.libs.qoiCoder)
     implementation(projects.libs.jp2decoder)
     implementation(projects.libs.djvuCoder)
-    implementation(projects.libs.fastNoise)
-    implementation(projects.libs.histogram)
-    implementation(projects.libs.advancedCrop)
     implementation(projects.libs.jhlabs)
-    implementation(projects.libs.gifConverter)
     implementation(projects.libs.gmic)
 
     coreLibraryDesugaring(libs.desugaring)
     implementation(libs.coil.compose)
     implementation(libs.kotlin.reflect)
-    implementation(libs.coil.gif)
 }
 
 val Project.javaVersion: JavaVersion
